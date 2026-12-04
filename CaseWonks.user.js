@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CaseWonks
 // @namespace    http://tampermonkey.net/
-// @version      0.0.39
+// @version      0.0.40
 // @description  Make CaseWorks less miserable to use.
 // @author       McCormickJ
 // @match        https://*.caseworkscloud.com/*
@@ -11,14 +11,16 @@
 
 console.time('CaseWonks load time')
 const iFramed = window.location !== window.parent.location; if (iFramed || (window.location.href.slice(-4) === ".txt") ) { return };
-const mainBody = window.parent.document.body, thisPageName = window.location.pathname.split("/")?.reverse()[0].replaceAll("%20", ""),
+// const iFramed = window.location !== window.parent.location; if (iFramed || (window.location.href.slice(-4) === ".txt") ) { iframeCSS(); return };
+const mainBody = window.parent.document.body, thisPageName = window.location.pathname.split("/")?.at(-1).replaceAll("%20", ""),
       ribbon = document.getElementById('RibbonContainer')
+// Array.from(document.querySelectorAll('.s4-ctx'), ele => { if (ele.innerText.trim()) {verbose('.s4-ctx with text: ', ele)} })
 const sanitize = {
     evalText(text) { return String(text)?.replace(/\\/g,'').trim() },
     query(query, all = 0) {
         if (!query) { return undefined }
-        if (query instanceof HTMLElement || query instanceof NodeList || query instanceof HTMLCollection ) { return query }
-        if (typeof query !== "string") { console.log("sanitize.query: argument 1 invalid (" + query + ") - must be a valid query string, an HTMLElement or HTMLCollection, or a NodeList"); return undefined; }
+        if (query.nodeType === 1 || query instanceof HTMLElement || query instanceof NodeList || query instanceof HTMLCollection ) { return query }
+        if (typeof query !== "string") { verbWarn("sanitize.query: argument 1 invalid: " + query + "\nMust be a valid query string, an HTMLElement or HTMLCollection, or a NodeList."); return undefined; }
         return getSanitizedQuery(query)
         function getSanitizedQuery(queryInput) {
             let queryFromTextInput = ( queryInput.indexOf(',') > -1 || all ) ? document.querySelectorAll( queryInput )
@@ -31,52 +33,80 @@ const sanitize = {
     number(num) { return Number(String(num).replace(/[^0-9-.]/gi, '')) || 0 },
     html(htmlText) { return new DOMParser().parseFromString(htmlText, "text/html").documentElement.innerText },
     timeStamp(time) { return String(time)?.trim().replace(/[^apm0-9:,\/ ]/gi, '') }, // [^] = not in list //
-    date(inputDate, dateTypeNeeded = "date") {
-        const isDateObject = inputDate instanceof Date
-        inputDate = (/^\d{6,13}$/).test(inputDate) ? parseInt(inputDate, 10) : inputDate // ms date format //
-        const inputTypeof = typeof inputDate
-        switch (inputTypeof) {
-            case "number": if (inputDate.length === 8) { inputDate = inputDate.replace(/(\d\d)(\d\d)(\d\d\d\d)/, "$1/$2/$3") }; break;
-            case "string": inputDate = inputDate.replace(/-/g, "/"); break;
+    date(inputDate, dateTypeNeeded = "date", preserveToD = false) {
+        dateTypeNeeded = dateTypeNeeded.toLowerCase()
+        let inputDateTypeof = getTypeof(inputDate)
+        if ( inputDateTypeof === "String" && (/^-?\d{1,13}$/).test(inputDate.trim()) ) {
+            inputDate = Number(inputDate)
+            inputDateTypeof = getTypeof(inputDate)
         };
         switch (dateTypeNeeded) {
             case "date":
-                return isDateObject ? inputDate : new Date(inputDate)
-                break
+                return inputDateTypeof === "Date" ? ( preserveToD ? inputDate : new Date(inputDate.setHours(0,0,0,0)) ) : ( preserveToD ? new Date(inputDate) : new Date(new Date(inputDate).setHours(0,0,0,0)) );
             case "number":
-                if ( inputTypeof === "number" && (Math.log(inputDate) * Math.LOG10E + 1 | 0) === 13 ) { return inputDate }
-                if ( inputTypeof === "string" ) { return Date.parse(inputDate) }
-                if ( isDateObject ) { return inputDate.getTime() }
-                break
+                switch(inputDateTypeof) {
+                    case "String": return ( preserveToD ? Date.parse(inputDate) : new Date(inputDate).setHours(0,0,0,0) );
+                    case "Date": return ( preserveToD ? inputDate.getTime() : inputDate.setHours(0,0,0,0) );
+                    case "Number": return ((Math.log(inputDate) * Math.LOG10E + 1 | 0) === 13 ) ? ( preserveToD ? inputDate : new Date(inputDate).setHours(0,0,0,0) ) : undefined;
+                };
+                break;
             case "string":
-                if ( inputTypeof === "number" && (Math.log(inputDate) * Math.LOG10E + 1 | 0) === 13 ) { return new Date(inputDate).toLocaleDateString() }
-                if ( inputTypeof === "string" ) { return inputDate }
-                if ( isDateObject ) { return inputDate.toLocaleDateString() }
-                break
+                switch(inputDateTypeof) {
+                    case "String": return inputDate;
+                    case "Date": return ( preserveToD ? inputDate.toLocaleDateString() : new Date(inputDate.setHours(0,0,0,0)).toLocaleDateString() );
+                    case "Number": return ((Math.log(inputDate) * Math.LOG10E + 1 | 0) === 13 ) ? ( preserveToD ? new Date(inputDate).toLocaleDateString() : new Date(new Date(inputDate).setHours(0,0,0,0)).toLocaleDateString() ) : undefined;
+                };
+                break;
             default:
                 return undefined;
-        };
+        }
     },
     json(jsonObj) { try { if (!jsonObj || jsonObj.indexOf('{') < 0) { return undefined }; return JSON.parse(jsonObj) } catch (err) { console.log(err, jsonObj); return undefined } },
 };
 const dateFuncs = {
-    formatDate(dateVal, dateFormat = "mmddyy") {
-        dateVal = sanitize.date(dateVal, 'date')
-        if ( [-86400000, -64800000 ].includes(dateVal) || Number.isNaN(dateVal) ) { return undefined }; // -64800000 === 12/31/1969, epoch date (-86400000 UTC epoch) //
-        dateFormat = dateFormat.toLowerCase()
-        switch (dateFormat) {
-            case "inputelement": return dateVal.toLocaleDateString('en-CA');
-            case "utc": return Date.UTC(dateVal.getFullYear(), dateVal.getMonth(), dateVal.getDay());
-            case "mdyy": return dateVal.toLocaleDateString(undefined, { year: "2-digit", month: "numeric", day: "numeric" });
-            case "mdyyyy": return dateVal.toLocaleDateString(undefined, { year: "numeric", month: "numeric", day: "numeric" });
-            case "mmddyy": return dateVal.toLocaleDateString(undefined, { year: "2-digit", month: "2-digit", day: "2-digit" });
-            case "mmddyyyy": return dateVal.toLocaleDateString(undefined, { year: "numeric", month: "2-digit", day: "2-digit" });
-            case "mmddhm": return dateVal.toLocaleDateString('en-US', { hour: "numeric", minute: "2-digit", month: "2-digit", day: "2-digit" });
-            default: return dateVal.toLocaleDateString(undefined, { year: "numeric", month: "2-digit", day: "2-digit" });
+    dayInMs: 86400000,
+    formatDate(dateVal, dateFormat = "mmddyy", preserveToD=false) {
+        let saneDateVal = sanitize.date(dateVal, 'date', preserveToD)
+        if ( [-86400000, -64800000 ].includes(saneDateVal) || Number.isNaN(saneDateVal) ) { return undefined }; // -64800000 === 12/31/1969, epoch date (-86400000 UTC epoch) //
+        switch (dateFormat.toLowerCase()) {
+            case "inputelement": return saneDateVal.toLocaleDateString('en-CA');
+            case "utc": return Date.UTC(saneDateVal.getFullYear(), saneDateVal.getMonth(), saneDateVal.getDate()); // returns MS date //
+            case "mdyy": return saneDateVal.toLocaleDateString(undefined, { year: "2-digit", month: "numeric", day: "numeric" });
+            case "mdyyyy": return saneDateVal.toLocaleDateString(undefined, { year: "numeric", month: "numeric", day: "numeric" });
+            case "mmddyy": return saneDateVal.toLocaleDateString(undefined, { year: "2-digit", month: "2-digit", day: "2-digit" });
+            case "mmddyyyy": return saneDateVal.toLocaleDateString(undefined, { year: "numeric", month: "2-digit", day: "2-digit" });
+            case "mmddhm": return saneDateVal.toLocaleDateString('en-US', { hour: "numeric", minute: "2-digit", month: "2-digit", day: "2-digit" });
+            default: return saneDateVal.toLocaleDateString(undefined, { year: "numeric", month: "2-digit", day: "2-digit" });
         }
     },
+    addDays(dateVal, days) {
+        let saneDateVal = sanitize.date(dateVal, 'date')
+        return saneDateVal.setDate(saneDateVal.getDate() + sanitize.number(days));
+    },
+    dateDiffInDays(firstDate, secondDate, abs) { // abs doesn't care about direction dates //
+        if (!firstDate) { return };
+        const utc1 = this.formatDate(firstDate, "utc")
+        const utc2 = this.formatDate((secondDate ?? this.today), "utc")
+        let msDiff = abs ? Math.abs(utc2 - utc1) : (utc2 - utc1)
+        return Math.round(msDiff / this.dayInMs);
+    },
+    today: new Date(),
 };
+const nameFuncs = {
+    commaNameObject(commaNameO) {
+        if (!commaNameO) { return };
+        let [ last, first ] = this.toTitleCase( String(commaNameO).trim().replace(/ \w\.?$/g, '') ).split(",").map(str => str.trim())
+        return { first, last, full: first + " " + last }
+    },
+    commaToCommaSpace(str) { return !str ? "" : String(str).trim().replace(/(\w\,)(\w)/g, "$0 $1") },
+    toTitleCase(str) { return !str ? undefined : String(str).trim().replace(/[^-\s,]+/g, s => s.charAt(0).toUpperCase() + s.substring(1).toLowerCase()) },
+    LastFirstToFirstL(name) { if (!name) { return undefined }; let nameObj = this.commaNameObject(name); return nameObj.first + " " + nameObj.last[0] },
+};
+
 const doClick = (element, options={bubbles:true}) => { element = sanitize.query(element); element?.dispatchEvent(new MouseEvent('click', options)) };
+const doPointer = (element, options={bubbles:true, defaultPrevented:true, pointerType:"mouse"}) => { element = sanitize.query(element); element?.dispatchEvent(new PointerEvent('click', options)) };
+const doInput = (element) => sanitize.query(element)?.dispatchEvent(new Event('input', { bubbles: true }));
+const doBlur = (element) => sanitize.query(element)?.dispatchEvent(new Event('blur', { bubbles: true }));
 
 const caseWonksDataSet = {
     data: { ...sanitize.json( localStorage.getItem('caseWonks.data') ) } ?? {}, // set by info found on pages //
@@ -89,8 +119,7 @@ const caseWonksDataSet = {
 
 verbose(caseWonksDataSet.data)
 verbose(caseWonksDataSet.settings)
-
-const page = new Map([
+const page = new Map([// Doesn't follow .ms-listviewtable pattern: Appeals, author,
     ['AllDocsEFC90days.aspx', { alias: 'AllEFCNinetyDays', primaryTableLoc: 'td#scriptWPQ2 > table.ms-listviewtable:is([summary="MNsure EFC"], [summary="FSE Electronic File Cabinet"])', singleTable: 1 }],
     ['AllItems.aspx', { alias: 'AllItems', primaryTableLoc: 'td#scriptWPQ1 > table[summary="Document Processing Center"].ms-listviewtable', singleTable: 1, }],
     ['Appeals.aspx', { alias: 'Appeals', primaryTableLoc: 'table.ms-webpartPage-root', singleTable: 1, }],
@@ -99,12 +128,13 @@ const page = new Map([
     ['CaseFile.aspx', { alias: 'CaseFile', primaryTableLoc: '#DPC table table.ms-listviewtable', secondaryTableLoc: '#scriptWPQ7 > table.ms-listviewtable, #scriptWPQ3 > table.ms-listviewtable' }],
     // ['CaseFile.aspx', { alias: 'CaseFile', primaryTableLoc: '#DPC table table.ms-listviewtable', secondaryTableLoc: '#scriptWPQ7 > table.ms-listviewtable' }],
     ['DocBox.aspx', { alias: 'DocBox', primaryTableLoc: 'td#scriptWPQ2 > table[summary="Document Processing Center"].ms-listviewtable', singleTable: 1, }],
+    ['DocBoxView.aspx', { alias: 'DocBoxView', }],
     ['DocumentDiscovery.aspx', { alias: 'DocDisc', primaryTableLoc: '.ms-webpart-zone.ms-fullWidth:has(table[summary])', }],
     ['DocumentDiscoveryDPC.aspx', { alias: 'DocDiscDPC', primaryTableLoc: 'table[summary="Document Processing Center"].ms-listviewtable', singleTable: 1 }],
     ['FSEDocumentDiscoveryEFC.aspx', { alias: 'DocDiscDPC', primaryTableLoc: 'table[summary="Document Processing Center"].ms-listviewtable', singleTable: 1 }],
     // ['DocumentDiscoveryEFC.aspx', { alias: 'DocDiscDPC', primaryTableLoc: 'table[summary="Document Processing Center"].ms-listviewtable', singleTable: 1 }],
     ['eSignDocuments.aspx', { alias: 'eSign', primaryTableLoc: 'td#scriptWPQ2 > table[summary="Document Processing Center"]', singleTable: 1, }],
-    ['Home.aspx', { alias: 'Home', primaryTableLoc: 'div.ms-webpart-zone.ms-fullWidth:has(#divAPNMain)' }],
+    ['Home.aspx', { alias: 'HomePage', primaryTableLoc: 'div.ms-webpart-zone.ms-fullWidth:has(#divAPNMain)' }],
     ['MyRecentEFCDocuments30days.aspx', { alias: 'RecentEFC', primaryTableLoc: 'td#scriptWPQ2 > table.ms-listviewtable:is([summary="MNsure EFC"], [summary="FSE Electronic File Cabinet"])', singleTable: 1 }],
     ['NCTRecycleBin.aspx', { alias: 'Trash', primaryTableLoc: 'table.ms-webpartPage-root #WebPartWPQ5 table.ms-listviewtable', singleTable: 1 }],
     // ['NCTRecycleBin.aspx', { alias: 'Trash', primaryTableLoc: 'table.ms-webpartPage-root #WebPartWPQ5 table.ms-listviewtable', secondaryTableLoc: 'table.ms-webpartPage-root #WebPartWPQ8 table.ms-listviewtable' }],
@@ -112,7 +142,8 @@ const page = new Map([
     ['PersonalViews.aspx', { alias: 'Subs', primaryTableLoc: 'div#WebPartWPQ1', singleTable: 1 }],
     ['Print2NCT.aspx', { alias: 'Print', }],
     ['Scan.aspx', { alias: 'Scan' }],
-    ['Subscriptions.aspx', { alias: 'Subs', primaryTableLoc: 'div#WebPartWPQ1', singleTable: 1 }],
+    ['Subscriptions.aspx', { alias: 'Subs', primaryTableLoc: '#scriptWPQ1', singleTable: 1 }],
+    // ['Subscriptions.aspx', { alias: 'Subs', primaryTableLoc: 'div#WebPartWPQ1', singleTable: 1 }],
     ['ViewbyDocSet.aspx', { alias: 'ViewbyDocSet', primaryTableLoc: 'td#scriptWPQ2 > table[summary="Document Processing Center"]', }],
     ['ViewByChildSupportEdition.aspx', { alias: 'CSE', subdomain: 'cse' }],
     ['ViewByFinancialServicesEdition.aspx', { alias: 'FSE', subdomain: 'fse' }],
@@ -126,8 +157,8 @@ const page = new Map([
 
 mainBody.classList.add(page.alias, 'CaseWonks')
 const currPageEditionCode = window.location.host.split(".")[0]?.toLowerCase()
-page.alias.includes('Home') && localStorage.setItem( 'editionLocation', currPageEditionCode )
-const editionLocation = ( page.hasOwnProperty('subdomain') ? page.subdomain : [ "fse", "mse", "cse", "sse", ].includes(currPageEditionCode.slice(0, 3)) ? currPageEditionCode : localStorage.getItem('editionLocation') )
+page.alias.includes('HomePage') && localStorage.setItem( 'editionLocation', currPageEditionCode )
+const editionLocation = ( page.hasOwnProperty('subdomain') ? page.subdomain : [ "fse", "mse", "cse", "sse", "nct" ].includes(currPageEditionCode.slice(0, 3)) ? currPageEditionCode : localStorage.getItem('editionLocation') )
 const editionCode = editionLocation.slice(0, 3), countyCode = editionLocation.slice(3);
 
 const edition = new Map([
@@ -137,6 +168,64 @@ const edition = new Map([
     ['sse', { SOR: "SSIS", caseNumFormat: new RegExp("\\d+"), notFound: "Not Found/No Data", }]
 ]).get(editionCode)
 
+const gbl = {
+    eles: {
+        navContainer: createNewEle('div', { id: "wonksNavContainer", classList: "wonks" }),
+        homePageLink: createNewEle('a', { textContent: "Home Page", id: "homePageLink", }),
+        newTabFieldDiv: createNewEle('div', { id: "newTabFieldDiv" }),
+        newTabField: createNewEle('input', { id: "newTabField", autocomplete:"off", classList: "form-control", placeholder: "Case #", pattern: "^[0-9]{1,12}$", style: "width: 13ch;", tabIndex: "-1", }),
+        wonksCFButton: createNewEle('button', { id: "wonksCFButton", textContent: "CF", classList: "wonks-button", title: "Opens CaseFile page for Case #" }),
+        wonksDDButton: createNewEle('button', { id: "wonksDDButton", textContent: "DD", classList: "wonks-button", title: "Opens DocumentDiscovery page for Case #" }),
+        caseHistory: createNewEle('datalist', { id: "caseHistory", style: "visibility: hidden;" }),
+        caseWonksVersion: createNewEle('div', { id: "caseWonksVersion", textContent: GM_info.script.name + ' v' + GM_info.script.version, classList: "wonks" }),
+        clickedCount: createNewEle('span', { id: "clickedCount" }), clickedCountCont: createNewEle('span', { id: "clickedCountCont", classList: "wonks" } ), docCountLabel: createNewEle('span', { textContent: "Doc Count: " }),
+        mySubsLink: createNewEle('li'),
+    },
+    sideNav: {
+        menu: mainBody?.querySelector('#ctl00_PlaceHolderLeftNavBar_QuickLaunchNavigationManager .ms-core-listMenu-root'),
+        hrefs: {
+            docProcessCenter: "/Document Processing Center/Forms/DocBox View.aspx",
+            recentEFC: "/FSE Electronic File Cabinet",
+            scanBarcode: "/_layouts/15/NCT.Scan/Scan.aspx?Source=/CWRF/Home.aspx",
+            taxonomyList: "https://nctcentralstlouis.caseworkscloud.com/DocType/Forms/View%20By",
+            subsLink: "/Lists/Subscription/Subscriptions.aspx",
+        },
+        moveToBottom: {
+            newCwLink: "https://nct1170.zendesk.com/hc/en-us/categories/38940899237268-New-in-CaseWorks",
+            cwKnowBase: "https://nct1170.zendesk.com/hc/en-us",
+            cwVideos: "https://nct1170.zendesk.com/hc/en-us/categories/38472620821268-Training-Videos",
+        },
+        expandos: {},
+    },
+    // popup: {
+    //     css: {
+    //         scope: "@scope (.ms-formtable) { :scope {",
+    //         // changeDisplays: "td > span, input, select { display: inline-block !important; }",
+    //         // changeBordersPadding: "input, select { border: 0 !important; height: 20px; padding: 0 5px !important; }",
+    //         // outlines: "input:is([type=text], [type=button]), select { outline: 1px solid #ababab; }",
+    //         // formLabelBody: ".ms-formlabel, .ms-formbody { padding: 0 10px !important; border-block: 5px solid transparent !important; }",
+    //         // uiAutoComplete: ".ui-autocomplete-input { font-size: inherit !important; }",
+    //         // wonksButtonInline: ".wonks-button-inline { padding: 3px 7px !important; }",
+    //         // radioAlignment: ".wonks-radio { margin-block: 0; align-self: center; }",
+    //         closure: "} }",
+    //     },
+    // },
+    refVars: {
+        currentTbody: undefined, primaryTableLoc: undefined, secondaryTableLoc: undefined,
+        highlight: { selectedClass: "" },
+        lastCaseNum: "",
+        wonksSubAssistLS: sanitize.json(localStorage.getItem('CaseWonks.subAssist')),
+        edition: new Map([
+            ['fse', { SOR: "MAXIS", caseNumFormat: new RegExp("^\\d{1,8}$"), notFound: "Not Found/No Data", docDiscSearch: "MAXIS" }],
+            ['mse', { SOR: "MNSure", caseNumFormat: new RegExp("^\\d{8}$"), notFound: "Not Found/No Data", docDiscSearch: "InCase" }],
+            ['cse', { SOR: "PRISM", caseNumFormat: new RegExp("^\\d{10} ?\\d{2}$"), notFound: "Not Found/No Data", }],
+            ['sse', { SOR: "SSIS", caseNumFormat: new RegExp("\\d+"), notFound: "Not Found/No Data", }]
+        ]).get(editionCode),
+    },
+    icons: { priority: "🚩", fileToEFC: "📁", reviewed: "🔍", file: "📄", checkmark: "✔", copySymbol: "❐", }
+};
+gbl.eles.clickedCountCont.append(gbl.eles.docCountLabel, gbl.eles.clickedCount);
+
 const docTypeSwaps = {
     notification: ["Notification - ", ""],
     parenShortcuts: ["\\([A-Za-z]+\\)$", ""],
@@ -144,9 +233,10 @@ const docTypeSwaps = {
     // Form numbers //
     fseForm: ["FSE[0-9]{1,3}[A-Z]? ", ""],
     eaForm: ["EA[0-9]{1,3}[A-Z]? ", ""],
-    dhsForm: ["(?: - )?DHH?S ?[0-9]{1,6}[A-Za-z]? ?", ""],
+    dhsForm: ["(?: - )?DHH?S ?[0-9]{1,6}\\w? ?", ""],
     slfForm: ["SLF[P]?[0-9]{1,3} ", ""],
     dForm: ["D[0-9]{3} ", ""],
+    mail: ["MAIL00\\d ", ""],
 
     // Incoming portal docs, client initiated //
     portal100: [`Portal100 General Identity "Birth Certificates, DL, Passport, Social Security Card, Immigration, Guardianship, Marriage Certification, etc\\."`, "Portal doc: ID, BC, etc."],
@@ -156,28 +246,40 @@ const docTypeSwaps = {
     portal500: [`Portal500 General Medical "Medical Bills, Pregnancy Verification, Medical Insurance Card, Medical Opinion, Drug Test, etc\\."`, "Portal doc: Medical"],
 
     // Releases //
-    roiEmployment: ["Authorization for Release of Employment Information", "RoI Auth: Employment"],
-    roiGeneral: ["General (?:Consent\\/)?Authorization for Release of Information", "RoI Auth: General"],
+    roiAssets: ["Authorization for Release of Information About Assets", "RoI: Assets"],
+    roiEmployment: ["Authorization for Release of Employment Information", "RoI: Employment"],
+    roiGeneral: ["General (?:Consent\\/)?Authorization for Release of Information", "RoI: General"],
+    roiMnPower: ["Minnesota Power Authorization for Release of Information", "RoI: MN Power"],
     roiShare: ["Authorization to Share Information", "Auth to Share Info"],
-    roiShelter: ["Authorization for Release of Information About Residence and Shelter Expenses", "RoI Auth: Residence\/Shelter Expenses"],
+    roiShelter: ["Authorization for Release of Information About Residence and Shelter Expenses", "RoI: Residence\/Shelter Expenses"],
 
     // General //
+    appealDecision: ["Appeal Decision \\(App Dec\\)", "Appeal Decision"],
     appealsSummaryPacket : ["Appeals Summary and Supporting Docs Packet", "Packet: Appeals Summary, Supporting Docs"],
     bsIdentity: ["1\\.1 BULK SCAN - Enumeration-Identity", "General Identity (BS)"],
     brAuth: ["Authorization to Request Birth Records", "Auth to Request Birth Records"],
-    eft: ["Electronic Funds Transfer", "EFT"],
     ftiConsent : ["Consent to Access Federal Tax Information", "Consent to Access Fed Tax Info"],
+    mandVendReq: ["Mandatory Vendor Form Request for Information", "Req: Mandatory Vendor Form Info"],
     mergeMail: ["Merge For Mailing \\(Delete after Mailing or Printing\\)", "Merge for Mail - Delete"],
     miscCorr: ["Miscellaneous Correspondence \\(MC\\)", "Misc\. Correspondence"],
+    otherBenReq: ["Notice to Apply for Other Maintenance Benefits", "Requirement to Apply for Other Benefits"],
     pictureId: ["Drivers License \\(DL\\) - State ID", "State ID"],
     privacyPrac: ["Notice of Priv Practices and Notice of Rights and Resp", "Notices: Privacy, Rights, Resp."],
     residenceOther: ["Other Residence", "Residence/Shelter"],
     residence: ["Shelter\\/Residence Verification", "Residence/Shelter"],
-    schoolAttend: ["Request for Verification of School Attendance/Progress", "Req for Verif of School Attendance"],
-    socialSecurity: ["Social Security", "SS"],
+    schoolAttend: ["Request for Verification of School Attendance/Progress", "Req: School Attendance Verif"],
+    specialDiet: ["Request for Special Diet Information", "Req: Special Diet Info"],
+    ssVerifResponse: ["Social Security Verification- SSA Response", "SSA Verification Response"],
     vetsAdmin: ["- Veterans Admin", ""],
 
+    // General Acrynyms //
+    eft: ["Electronic Funds Transfer", "EFT"],
+    socialSecurity: ["Social Security", "SS"],
+
     //// FSE ////
+
+    // BA //
+    baApp: ["Burial Assistance Application", "Burial Assistance App"],
 
     // CCAP //
     ccap7054: ["MFIP\\/DWP Employment Services Child Care Request", "ES to CCAP 7054"],
@@ -191,6 +293,9 @@ const docTypeSwaps = {
     // CS //
     csEndGc: ["Request to End Child Support Good Cause", "Request to End CS Good Cause"],
     csGc: ["Cooperation with Child Support Enforcement", "CS Good Cause"],
+    csGcExemptionInfo: ["Important Information about Your Request for a Child Support Good Cause Exemption", "Info: CS Good Cause Req."],
+    csGcExemptionInfoReq: ["Child Support Good Cause Exemption", "Req: CS Good Cause Additional Info."],
+    csGcE: ["Child Support Good Cause Exemption", "CS Good Cause"],
     csReferral: ["Referral to Support and Collections", "CS Referral"],
 
     // FNW //
@@ -200,10 +305,18 @@ const docTypeSwaps = {
 
     // Fraud //
     fraudFound: ["SUMMARY OF INVESTIGATIVE FINDINGS", "Summary of Investigative Findings"],
+    fraudMfipOverpayment: ["Computation of MFIP Overpayment Worksheet", "MFIP Overpayment Worksheet"],
     fraudRef: ["Fraud Prevention Investigation Referral", "FPI Referral"],
 
     // LTC //
-    ltcCommForm: ["Lead Agency Assessor/Case Manager/Worker LTC Communication Form", "LTC Communication Form"],
+    ltcCountyComm: ["Long-Term Care\\/County Communication Form", "LTC / County Communication"],
+    ltcEligCommForm: ["Lead Agency Assessor\\/Case Manager\\/Worker LTC Communication Form", "LTC Supports Elig Comm"],
+    ltcEligCommFormPt2: ["5181 Lead Agency Financial Wkr Pt 2", "LTC Supports Elig Comm Pt2"],
+    ltcMaApp: ["Application for Medical Assistance for Long-Term-Care Services \\(MA-LTC\\)", "MA-LTC Application"],
+    ltcMaAssessment: ["Asset Assessment for Medical Assistance \\(MA\\) - Payment of Long-Term Care \\(LTC\\) Services", "MA-LTC Asset Assessment"],
+    ltcPayReq: ["Request for Payment of Long-Term Care Services", "LTC Svcs Payment Request"],
+    ltcPayReqFca: ["MHCP Payment of Long-Term Care Services \\(Families with Children and Adults\\)", "LTC Svcs Payment Request (FCA)"],
+    ltcPhysCert: ["PHYSICIAN CERTIFICATION", "Physician Certification"],
 
     // SNAP/Cash //
     fsAssets: ["Signed Personal Statement about Assets for MFIP,DWP,GA,MSA, and GRH Programs", "Assets Statement form"],
@@ -212,9 +325,11 @@ const docTypeSwaps = {
     fsSchoolVer: ["School Attendance Verification", "School Attend Ver."],
     mfipCRF : ["Change Report Form For Cash Programs", "Change Report - Cash"],
     mfipEsReferral: ["Employment Services$", "ES Referral"],
-    mfipMedOpinion : ["Req for Medical Opinion- Family CASH", "Req for Medical Opinion - Cash"],
+    mfipEsProviderChoice: ["MFIP- ES Provider Choice Form", "MFIP: ES Provider Choice Form"],
+    mfipMedOpinion : ["Req for Medical Opinion- Family CASH", "Req: Medical Opinion - Cash"],
     mfipSanctionIntent : ["MFIP INTENT TO SANCTION", "MFIP Intent to Sanction"],
     paDenial: ["Notice of Denial for Public Assistance Applicants or Recipients", "PA Notice of Denial"],
+    selfEmployNonExpand: ["- Self-Employment Report Form Non-Expandable", "Self-Employment Report Form"],
 
     // FSE Acrynyms //
     bsfCcapAcrynym: ["Basic Sliding Fee( \\(BSF\\))?", "BSF"],
@@ -231,20 +346,22 @@ const docTypeSwaps = {
     mseAddNewborn: ["RG3F012 IM MNS R3 3907C Add a Newborn", "Add a Newborn"],
     mseAddMember: ["RG3F011 IM MNS R3 3907B Add a New Household Member", "Add a New HH Member"],
     mseAuthRep: ["Giving Permission for Someone to Act on My Behalf", "Auth Rep (HC)"],
-    mseCertainPopElig: ["Request for Information to Determine Eligibility for Certain Populations", "Req for Info to Determine Elig for Certain Pops"],
+    mseCertainPopElig: ["Request for Information to Determine Eligibility for Certain Populations", "Req: Info to Determine Elig for Certain Pops"],
     mseMhcpIfo: ["MHCP Information Needed for Reported Changes", "MHCP Info Needed"],
 
     // HC //
     hcApp: ["HC Application for Certain Populations", "HC App for Certain Pops"],
     hcCEHI: ["Determination of Cost Effectiveness", "CEHI Determination"],
-    hcFinInfoAuth: ["Obtain Financial Information from the Asset Verification Service", "Auth to Obtain Financial Info from AVS"],
+    hcDischargeInfo: ["Individual Discharge Information Sheet", "Individual Discharge Info Sheet"],
+    hcFinInfoAuth: ["Obtain Financial Information from the Asset Verification Service", "AVS Financial Info Auto"],
     hcLiquidAssets: ["Liquid Assets\\(Bank, Credit Union, Stocks, Bonds, etc\\)", "Liquid Assets (Bank, stocks, etc.)"],
     hcLtcRenew: ["Renewal for People Receiving Long-Term Care Services", "Renewal for People Receiving LTC"],
     hcMcoMembAddr : ["MCO Member Address Change Report Form", "MCO Member Address Change"],
-    hcNewMember: ["New Household Member or Applicant Request Form", "HC: New HH Member/Applicant Request"],
+    hcNewMember: ["New Household Member or Applicant Request Form", "Req: New HC HH Member/Applicant"],
     hcRenewal: ["Combined Annual Renewal For Certain Populations", "Combined Renewal for Certain Pops"],
-    hcReqPlan: ["Request for Group Health Plan Information", "Group Health Plan Info Req."],
-    hcReqEmployeePlan: ["Request for Employees Group Health Plan Information", "Employee Group Health Plan Info Req."],
+    hcReqAnnuityInfo: ["MHCP Required Annuity Information", "Required Annuity Info"],
+    hcReqPlan: ["Request for Group Health Plan Information", "Req: Group Health Plan Info"],
+    hcReqEmployeePlan: ["Request for Employees Group Health Plan Information", "Req: Employee Group Health Plan Info"],
 
     // MSE Acrynyms //
     fcaAcrynym: ["Families with Children and Adults", "FCA"],
@@ -254,52 +371,57 @@ const docTypeSwaps = {
     // groupName: ["", ""],
 };
 const docTypeRegExp = new RegExp( Object.entries(docTypeSwaps).map(([group, [regExPattern,]=[]] = []) => "(?<"+group+">"+regExPattern+")").join("|"), "g" )
-
-const theadSwaps = new Map([
-    ["Title", "DocType"],
-    ["Reviewed", "Rev"],
-    ["First Name", "First"],
-    ["Last Name", "Last"],
-    ["Short Note/Next Step", "Short Note"],
-    ["Pend Date", "Pend"],
-    ["Pending Status", "Status"],
-    ["Name", "Link"],
-    ["Date Received", "Received"],
-    ["Created By", "Creator"],
-    ["Confirmation Number", "Conf#"],
-    ["Integrated Case", "Int#"],
-    // ["", ""],
-    // ["", ""],
-    // ["", ""],
+const theadSwaps = new Map([ // Should specific pages have custom names? Like DocBoxView: Name -> DocBox; Subs: Title -> Client Alias
+    ["Confirmation Number", { textContent: "Conf#", }],
+    ["Created By", { textContent: "Creator", }],
+    ["Date Received", { textContent: "Received", }],
+    ["Integrated Case", { textContent: "Int#", }],
+    ["Item Child Count", { textContent: "Item Count" }],
+    ["First Name", { textContent: "First", }],
+    ["Last Name", { textContent: "Last", }],
+    ["Modified By", { textContent: "Modifier", }],
+    ["Name", { textContent: "Link", }],
+    ["P", { textContent: gbl.icons.priority, title: "Priority" }],
+    ["Pend Date", { textContent: "Pend", }],
+    ["Pending Status", { textContent: "Status", }],
+    ["Reviewed", { textContent: gbl.icons.reviewed, }],
+    // ["Reviewed", { textContent: "Rev", }],
+    ["Short Note/Next Step", { textContent: "Short Note", }],
+    ["Title", { textContent: (page.alias === "Subs" ? "Subscription Alias" : "DocType"), }],
+    ["Type", { textContent: gbl.icons.file, }],
+    // ["", { textContent: "" }],
 ]);
 const patterns = {
-    byEmailSpace: '(?:by [A-Za-z0-9_.+-]+\\@[A-Za-z]+\\.[A-Za-z]{2,4}[\\s\\\xA0])?',
-    emailSpace: '[A-Za-z0-9_.+-]+\\@[A-Za-z]+\\.[A-Za-z]{2,4}[\\s\\\xA0]',
+    byEmail: '(?:by [A-Za-z0-9_.+-]+\\@[A-Za-z]+\\.[A-Za-z]{2,4})?',
+    email: '[A-Za-z0-9_.+-]+\\@[A-Za-z]+\\.[A-Za-z]{2,4}',
     date: '[0-9]{1,2}\\/[0-9]{1,2}\\/[0-9]{1,4}',
     time: '[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2} [AP]M',
     phone: '1?[0-9]{10}',
-    faxAgain: '(?: \\+?1?[0-9]{3}-?[0-9]{3}-?[0-9]{4})?',
+    faxAgain: '(?:[\\s\\xA0]+\\+?1?[0-9]{3}[\\s\\xA0-]?[0-9]{3}[\\s\\xA0-]?[0-9]{4})?',
+    space: '[\\s\\xA0]*?', // " + patterns.____ + "
 };
-const shortNoteSwaps = { // Assume the space after an email address is not a whitespace character and use [\s\\xA0] instead. //
-    mnbConf: ["[0-9]{10}_[A-Z0-9_]+_", ""],
-    itemId: ["Item ID\\:[0-9]+ not found\\.", ""],
-    inclDHS: [" incl DHS ?[0-9]{4}\\w?$", ""],
-    oldDHSform: [" - DHS ?[0-9]{4}\\w?$", ""],
-    recdVia: ["\\.Received via", ". Rec'd: "],
-    sentVia: ["\\.Sent via", ". Sent: "],
-    mergedDeleted: ["This document was merged with another document and the user selected Delete Original Document\\.", "Doc merged; original deleted. "],
-    movedCopied: ["(Moved|Copied) from ([A-Z]{3})(?: [A-Za-z. ]+) " + patterns.byEmailSpace + "on (" + patterns.date + ") " + patterns.time + "\\.", (match, movedCopied, source, date) => movedCopied + ": " + source + " " + dateFuncs.formatDate(date, "mdyy") + ". "],
-    sentPubPort: ["Document uploaded via Public Portal on " + patterns.date + " " + patterns.time + " " + patterns.byEmailSpace + "and retrieved by Portal Integration on (?<date>" + patterns.date + ") " + patterns.time + "\\.", (fullStr, dateMatch) => "Portal in: " + dateFuncs.formatDate(dateMatch, "mdyy") + ". " ],
-    checkedIn: ["Document was checked-in by System at (" + patterns.date + ") " + patterns.time + "\\.", (fullStr, dateMatch) => "Checked-in " + dateFuncs.formatDate(dateMatch, "mdyy") + ". "],
-    recdPubPort: ["Public Portal - " + patterns.emailSpace + "was sent this on (" + patterns.date + ") " + patterns.time + "\\.", (fullStr, dateMatch) => "Portal out: " + dateFuncs.formatDate(dateMatch, "mdyy") + ". " ],
-    sysAcctRecd: ["A[0-9]{9,10}_([A-Z]+)[0-9_]+(?:[A-Za-z]+_)?(?:doc\\dof\\d)?\\.(\\w{3,4}) by System Account on (" + patterns.date + ") " + patterns.time + "\\.", "$1 $2 rec'd: $3. "],
-    doc_of_: ["[0-9]{9,10}_doc\\dof\\d__", ""],
-    faxToFrom: ["\\*TO:[\\s\\\xA0]*\\+?" + patterns.phone + " FROM:[\\s\\\xA0]*(" + patterns.phone + ")" + patterns.faxAgain + "(?: eFax)?", "Fax: $1. "],
-    webDoc: ["^Web(?:-[0-9]+)?$", "(Website import)"],
-    autoCopy: ["Auto-Copy from ([A-Z]{3}): (?:SSN|MAXIS) match", "Auto-copy ($1). "],
-    // groupName: ["", ""],
+const shortNoteSwaps = { // ["new RegExp", "replacement"/function, "shortNoteMiniName"] // Assume the space after an email address is not a whitespace character and use patterns.space instead. //
+    mnbConf: ["[0-9]{10}_[A-Z0-9_]+_", "", ""],
+    itemId: ["Item ID\\:[0-9]+ not found\\.", "", ""],
+    inclDHS: [" incl DHS ?[0-9]{4}\\w?$", "", ""],
+    oldDHSform: [" - DHS ?[0-9]{4}[]\\w?$", "", ""],
+    imEarned: ["IM Earned Income Verification", "", ""],
+    recdVia: ["\\.Received via", ". Rec'd: ", "Rec'd"],
+    sentVia: ["\\.Sent via", ". Sent: ", "Sent"],
+    returnedMailOPEX: (caseWonksDataSet.settings.showOpexSnSetting ? ["Returned Mail-\\d+\\b", "", ""] : ["(?:Returned Mail|OPEX)(?:-\\d+)?\\b", "", ""]),
+    // returnedMailOPEX: ["(?:Returned Mail|OPEX)-\\d+\\b", "", ""],
+    mergedDeleted: ["This document was merged with another document and the user selected Delete Original Document\\.?", "Doc merged; original deleted.", "Merged"],
+    movedCopied: ["(Moved|Copied) from ([A-Z]{3})(?: [A-Za-z. ]+) " + patterns.byEmail + patterns.space + "on (" + patterns.date + ") " + patterns.time + "\\.", (match, movedCopied, source, date) => movedCopied + " from " + source + " " + dateFuncs.formatDate(date, "mdyy") + ".", "Moved"],
+    portalIn: ["Document uploaded via Public Portal on " + patterns.date + " " + patterns.time + " " + patterns.byEmail + patterns.space + "and retrieved by Portal Integration on (" + patterns.date + ") " + patterns.time + "\\.?", (fullStr, dateMatch) => "Portal in " + dateFuncs.formatDate(dateMatch, "mdyy") + ".", "Portal In"],
+    portalOut: ["Public Portal - " + patterns.email + patterns.space + "was sent this on (" + patterns.date + ") " + patterns.time + "\\.", (fullStr, dateMatch) => "Portal out " + dateFuncs.formatDate(dateMatch, "mdyy") + ".", "Portal Out"],
+    checkedIn: ["Document was checked-in by System at (" + patterns.date + ") " + patterns.time + "\\.", (fullStr, dateMatch) => "Checked-in " + dateFuncs.formatDate(dateMatch, "mdyy") + ".", "Checked-in"],
+    sysAcctRecd: ["A[0-9]{9,10}_(?<name1>[A-Z]+)(?:[A-Z]?[0-9_])+(?<name2>[A-Za-z]+)?(?:_(?:doc)?\\d_?of_?\\d)?\\.(?<fileType>\\w{3,4}) by System Account on (?<date>" + patterns.date + ") " + patterns.time + "\\.?", (match, name1, name2, fileType, date) => "System rec'd " + (name2 ?? name1) + " " + fileType + " on " + date + ".", "Sys Rec'd"],
+    doc_of_: ["\\b[0-9]{9,10}_doc\\d_?of_?\\d__", "", ""], // needs to be after sysAcctRecd //
+    faxToFrom: ["\\*TO:" + patterns.space + "\\+?" + patterns.phone + " FROM:" + patterns.space + "(" + patterns.phone + ")" + patterns.faxAgain + "(?: eFax)?", "Fax from $1.", "Fax"],
+    webDoc: ["^Web(?:-[0-9]+)?$", "Website import.", "Website"],
+    autoCopy: ["Auto-Copy from ([A-Z]{3}): (?:SSN|MAXIS) match", "Auto-copy from $1.", "Copied"],
 };
-
+const shortNoteRegExp = new RegExp( Object.entries(shortNoteSwaps).map(([group, [regExPattern,]=[]] = []) => "(?<"+group+">"+regExPattern+")").join("|"), "g" )
 const taxonomySwaps = new Map([
     ["00 - Marked for Deletion", "Marked for Deletion"],
     [ "1.1 IM - Enumeration-Identity", "1.1\xA0Identity" ],
@@ -351,155 +473,173 @@ const taxonomySwaps = new Map([
     [ "6.5 KA - Miscellaneous", "6.5 Kinship\xA0Misc" ],
 ]);
 
-const shortNoteRegExp = new RegExp( Object.entries(shortNoteSwaps).map(([group, [regExPattern,]=[]] = []) => "(?<"+group+">"+regExPattern+")").join("|"), "g" )
 const modifiedTables = [];
+// const tableLegends = new Map([]);
+const mythsAndTheirLegends = new Map([]);
 
-const gbl = {
-    eles: {
-        navContainer: createNewEle('div', { id: "wonksNavContainer", classList: "wonks" }),
-        homePageLink: createNewEle('a', { textContent: "Home Page", id: "homePageLink", }),
-        newTabFieldDiv: createNewEle('div', { id: "newTabFieldDiv" }),
-        newTabField: createNewEle('input', { id: "newTabField", autocomplete:"off", classList: "form-control", placeholder: "Case #", pattern: "^[0-9]{1,12}$", style: "width: 13ch;" }),
-        wonksCFButton: createNewEle('button', { id: "wonksCFButton", textContent: "CF", classList: "wonks-button", title: "Opens CaseFile page for Case #" }),
-        wonksDDButton: createNewEle('button', { id: "wonksDDButton", textContent: "DD", classList: "wonks-button", title: "Opens DocumentDiscovery page for Case #" }),
-        caseHistory: createNewEle('datalist', { id: "caseHistory", style: "visibility: hidden;" }),
-        caseWonksVersion: createNewEle('div', { id: "caseWonksVersion", textContent: GM_info.script.name + ' v' + GM_info.script.version, style: "cursor: pointer; margin: 1px;", classList: "wonks" }),
-        clickedCount: createNewEle('span', { id: "clickedCount" }), clickedCountCont: createNewEle('span', { id: "clickedCountCont", classList: "wonks" } ), docCountText: createNewEle('span', { textContent: "Doc Count: " }),
-        mySubsLink: createNewEle('li'),
-    },
-    sideNav: {
-        menu: mainBody?.querySelector('#DeltaPlaceHolderLeftNavBar #zz10_RootAspMenu'),
-        taxonomyList: "https://nctcentralstlouis.caseworkscloud.com/DocType/Forms/View%20By%20Financial%20Services%20Edition.aspx",
-        subsLink: "/Lists/Subscription/Subscriptions.aspx",
-        moveToBottom: {
-            newCwLink: "https://nct1170.zendesk.com/hc/en-us/categories/38940899237268-New-in-CaseWorks",
-            cwKnowBase: "https://nct1170.zendesk.com/hc/en-us",
-            cwVideos: "https://nct1170.zendesk.com/hc/en-us/categories/38472620821268-Training-Videos",
-        },
-    },
-    refVars: {
-        currentTbody: undefined, primaryTableLoc: undefined, secondaryTableLoc: undefined,
-        highlight: { selectedClass: "" },
-        lastCaseNum: "",
-        wonksSubAssistLS: sanitize.json(localStorage.getItem('CaseWonks.subAssist')),
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const theadLabelsToDescriptors = new Map([
+    // [ "thead text", "doModificationMap name"],
+    ["checkbox", "checkbox"], [gbl.icons.checkmark, "checkbox"], ["Conf#", "confirmationNum"], ["Confirmation Number", "confirmationNum"], ["Created", "date"], ["Creator", "byName"], ["Created By", "byName"], ["DOB", "date"], ["DocBox", "docBox"],
+    ["DocType", "docType"], ["Document Title", "docType"], ["Title", "docType"], ["EFC Document Flow", "efcDocumentFlow"], ["", "fileType"], [gbl.icons.file, "fileType"], ["Type", "fileType"], ["First Name", "clientName"], ["First", "clientName"], ["Form Name", "formName"],
+    ["Int#", "integratedCase"], ["Integrated Case", "integratedCase"], ["Last Name", "clientName"], ["Last", "clientName"], ["Link", "link"], ["Name", "link"], ["MAXIS", "maxis"], ["MNsureID", "mnSureId"], ["Modified", "date"], ["Modified By", "byName"],
+    ["nctUniqueID", "nctUniqueId"], ["Received", "date"], ["Date Received", "date"], ["P", "priority"], ["🚩", "priority"], ["Pend", "date"], ["Reviewed", "reviewedStatus"], ["🔍", "reviewedStatus"], ["Short Note", "shortNote"], ["Short Note/Next Step", "shortNote"],
+    ["Status", "pendStatus"], ["Subscription End Date", "date"], ["Tags", "tags"], ["Taxonomy", "taxonomy"], ["uselessMenu", "uselessMenu"],
+]);
+const theLegendBegins = {
+    determineNoTextThIndex(th) { return (th.className?.includes("ms-vh-selectAllIcon") || th.querySelector('input[type=checkbox]')) ? "checkbox" : "undef" },
+    gettheadLabelsToDescriptorsValue(text) { return theadLabelsToDescriptors.get(text) ?? "undef" },
+    observerHelper: { subs: "td", },
+    theadMap(tableHeaderRow) {
+        if (!tableHeaderRow) { return };
+        tableHeaderRow.classList.add('tableHeaderRow')
+        let tableHeaderRowChildren = Array.from(tableHeaderRow.children)
+        return tableHeaderRowChildren.map(headerCell => {
+            let headerCellText = headerCell.textContent.trim()
+            let headerCellTitle = headerCell.querySelector('[title]')?.title
+            if (headerCellTitle) { headerCell.title = headerCellTitle };
+            if (!headerCellText) { return this.gettheadLabelsToDescriptorsValue( this.determineNoTextThIndex(headerCell) ) };
+            let eleWithText = findDeepestElementWithText(headerCellText, headerCell)
+            let nodeWithText = Array.from(eleWithText.childNodes).find(ele => ele.nodeName === "#text")
+            nodeWithText.nodeValue = nodeWithText.nodeValue.replace(headerCellText, theadSwaps.get(headerCellText)?.textContent ?? headerCellText)
+            return this.gettheadLabelsToDescriptorsValue(headerCellText);
+        });
     },
 };
-gbl.eles.clickedCountCont.append(gbl.eles.docCountText, gbl.eles.clickedCount);
 
-!function addScriptSpecificCSSRules() {
-    const wonksScriptWideCSSRules = Object.values({
-        darkReaderOverrides: ":root { --darkreader-background-add8e624: #add8e624; --darkreader-border-808080cc: #808080cc; --darkreader-border-ffffff: #ffffff; }",
+function thePantheon() { // locates and maps table header rows // adds table and map to mythsAndTheirLegends // calls theColluseum on each table found //
+    Array.from(mainBody.querySelectorAll('.ms-listviewtable .ms-viewheadertr'), tableHeaderRow => {
+        let tableMyth = tableHeaderRow.closest('table') // maybe this should be td instead of table // <--------------------------------------------------------------------- left off here //
+        if (mythsAndTheirLegends.get(tableMyth)) { return };
+        if (!document.contains(tableMyth)) { verbose("table might not be connected?", tableMyth.parentElement) };
+        // if (!tableMyth) { verbose("table might not be connected?", tableMyth.parentElement) };
+        mythsAndTheirLegends.set(tableMyth, { mythicTale: theLegendBegins.theadMap( tableHeaderRow ) });
+        theColluseum(tableMyth)
+    });
+};
+thePantheon()
+
+function theColluseum(tableMyth) {
+    const observerHelper = ({ Subs: "td", CaseFile: "td", })[page.alias] // maybe they should all be td instead of table //
+    const checkForTbodyCells = (mythicBook) => mythicBook.querySelector('tbody td:nth-child(2)'); // Some pages have multiple tables in each //
+    const theWatcher = observerHelper ? tableMyth.closest(observerHelper) : tableMyth
+    const leftTheRealm = (tableMyth) => !document.contains(tableMyth)
+    // const leftTheRealm = (tableMyth) => !tableMyth.parentElement
+
+    let mythicLegend = mythsAndTheirLegends.get(tableMyth)
+    if ( checkForTbodyCells(tableMyth) ) {
+        mythicLegend.hasCells = "Yes, yes it does"
+    };
+    const tableMonitorObserver = new MutationObserver(() => { theyAreWatching(tableMyth) });
+    tableMonitorObserver.observe(theWatcher, { childList: true, subtree: true });
+    function theyAreWatching(tableMyth) {
+        if (leftTheRealm(tableMyth)) {
+            tableMonitorObserver.disconnect();
+            mythsAndTheirLegends.delete(tableMyth);
+            thePantheon();
+            verbose("left the realm:", tableMyth)
+            return;
+        };
+        if ( checkForTbodyCells(tableMyth) ) {
+            mythicLegend.hasCells = "Well, now it does"
+            verbose("onchange", mythsAndTheirLegends)
+        };
+    };
+    verbose("onload", mythsAndTheirLegends)
+};
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+!function CSSRules() {
+    const wonksScriptWideCSS = addCSSStyleSheet({
+        globalCssVars: ":root { --associatedDocs: light-dark(#cde6f770, #add8e620); --splitNotes: light-dark(#2222224d, #efefef50); --tdBorderTop: light-dark(#808080cc, #808080cc); --expandoLiBorder: light-dark(#000000, #ffffff);",
+        globalCssVars2: " --popupBG: light-dark(#f3f3f3, #212324); --text: light-dark(#222222, #efefef); --blueColor: light-dark(#0075c5, #036cb4);",
+        caseWonksVersion: "#caseWonksVersion { cursor: pointer; height: 34px; margin: 1px; color: light-dark(#106EBE, #82caff); }",
         clickedCountCont: "#clickedCountCont { position: absolute; right: 15%; bottom: 1px; font-size: 10pt; color: light-dark(#222, #efefef) !important; }",
-        selectedDocs: ":is(.selectedCaseNumDocs, .selectedDocs):not(.s4-itm-selected) { background-color: light-dark(#add8e63d, var(--darkreader-background-add8e624)) !important; }",
-        tdBorderTop: ".tdBorderTop { & > td { border-top: 1px solid var(--darkreader-border-808080cc) !important; } }",
+        associatedDocs: ".associatedDocs:not(.s4-itm-selected) { background-color: var(--associatedDocs) !important; }",
+        tdBorderTop: ".tdBorderTop { & > td { border-top: 1px solid var(--tdBorderTop) !important; } }",
         pdfSelected: '.pdfSelected #Ribbon\\.Documents\\.NCT\\.Document\\.Delete-Large > span { position: relative; color: rgba(255, 0, 0); & span:has(img)::after { z-index: 5; content: ""; position: absolute; background-color: rgba(255, 0, 0, 0.35); pointer-events: none; width: 100%; height: 100%; } }', // red when PDF selected //
+        miniPdfHeight: "body > div[style^='position: fixed; bottom: 20px; right: 20px;'] { height: " + (caseWonksDataSet.settings.miniPdfHeightPct ??= "50") + "vh !important; width: auto !important; }", // base is 30 or 33 //
         hidden: ".hidden { display: none !important; }",
-        popupWindow: "div.ms-dlgContent, div.ms-dlgBorder { height: auto !important; }",
-        bodyIframe: "body > iframe { display: none; }",
-    }).join(' ');
-    const wonksScriptWideCSS = addCSSStyleSheet(wonksScriptWideCSSRules);
-    const wonksNavContainerCSSRules = Object.values({
+        tableHeaderRow: ".tableHeaderRow { position: sticky; top: 0; background: var(--primaryBG); > :is(th, td) { border-bottom: 1px solid var(--borderOutline); } }",
+        shortNote: ".shortNote { display: flex; gap: 4px; flex-wrap: wrap; word-break: normal;",
+        shortNoteChildren: "span { flex: 0 1 auto; height: fit-content; word-break: break-word; }",
+        splitNotesWorkerNote: ".splitNotes { outline: 1px solid var(--splitNotes); border-radius: 4px; padding: 0 2px; cursor: pointer; } & .workerNote { width: 100%; }}",
+    });
+    const wonksNavContainerCSS = addCSSStyleSheet({
         scope: "@scope (#wonksNavContainer) { :scope {",
-        navContainer: "line-height: 26px; display: flex; gap: 20px; align-items: center; position: fixed; left: 250px; top: 4px; z-index: 990;",
+        navContainer: "height: 33px; margin-block: 1px; padding-inline: 5px; display: flex; gap: 20px; align-items: center; position: fixed; left: 250px; z-index: 990;",
         homePageLink: "#homePageLink { font-size: 14px; color: light-dark(#106EBE, #82caff) !important; font-weight: 600; text-decoration: none; cursor: pointer; }",
-        newTabFieldDiv: "#newTabFieldDiv { display: inline-block }",
+        newTabField: "#newTabField { height: 25px; padding: 0 5px; #newTabFieldDiv { display: inline-block } }",
         divs: "div { margin-top: 1px; }",
         buttons: "button { height: 25px; padding: 0 10px; margin-left: 10px; min-width: unset; font-size: 10px; }",
-        inputButtonBorder: "input, button { border: 1px solid light-dark(#222, #a1a1a1) }",
+        // inputButtonBorder: "input, button { border: 1px solid light-dark(#222, #a1a1a1) }",
         closure: "} }",
-    }).join(' ');
-    const wonksNavContainerCSS = addCSSStyleSheet(wonksNavContainerCSSRules)
-    const snackBarCSSRules = Object.values({
+    });
+    const snackBarCSS = addCSSStyleSheet({
         scope: "@scope (#snackBarDiv) { :scope {",
-        main: "opacity: 0; background-color: #333; color: #fff; font-size: x-large; text-align: center; border: solid 5px #fff; border-radius: 6px; position: fixed; z-index: 25; width: max-content; padding: 2rem 5rem; left: 50%; right: 50%; translate: -50% 0; bottom: 30px; pointer-events: none;",
+        main: "opacity: 0; background: var(--popupBG); color: var(--text); font-size: x-large; text-align: center; border: solid 2px var(--blueColor); border-radius: 6px; position: fixed; z-index: 25; width: max-content; padding: 2rem 5rem; left: 50%; right: 50%; translate: -50% 0; bottom: 30px; pointer-events: none;",
         spans: "span { position: relative; display: block; margin-bottom: 5px; text-align: left; } }",
         animation: "animation: show 2500ms 100ms cubic-bezier(0.38, 0.97, 0.56, 0.76) forwards;",
         keyframes: "@keyframes show { 0%, 100% { opacity: 0; transform: none; } 15%, 85% { opacity: 1; transform: none; } }",
         closure: "}",
-    }).join(' ');
-    const snackBarCSS = addCSSStyleSheet(snackBarCSSRules);
-    const caseHistoryCSSRules = Object.values({
+    });
+    const caseHistoryCSS = addCSSStyleSheet({
         scope: "@scope (#newTabFieldDiv) { :scope {",
         historyVars: "--focusHighlight: light-dark(rgba(27, 91, 142, .15), rgba(120, 190, 33, .3));",
-        caseHistory: "#caseHistory { position: fixed; display: block; translate: -70%; z-index: 999; background-color: light-dark(#eee, #212121); border: 2px solid light-dark(#0075c5, #036cb4); padding: 0px; line-height: 26px; min-width: 26em; text-wrap: nowrap;",
+        caseHistory: "#caseHistory { position: fixed; display: block; translate: -70%; z-index: 999; background: var(--popupBG); color: var(--text); border: 2px solid var(--blueColor); padding: 0px; line-height: 26px; min-width: 26em; text-wrap: nowrap;",
         dropDownHistory: "& > div { display: grid; grid-template-columns: 12ch 7fr 8ch; overflow: hidden; gap: 3ch; cursor: pointer; padding: 5px 11px; border: none; box-shadow: none !important; outline: none !important;",
         historyHighlight: "&.caseHistoryFocus { background: linear-gradient(to bottom, transparent 0, var(--focusHighlight) 35% 65%, transparent 100%); }",
         closure: "} } } }",
-    }).join(' ');
-    const caseHistoryCSS = addCSSStyleSheet(caseHistoryCSSRules)
-    const toggleSliderCSSRules = Object.values({
+    });
+    const toggleSliderCSS = addCSSStyleSheet({
         scope: "@scope (.toggle-slider) { :scope {",
         toggleSlider: "display: flex; gap: 10px; align-items: center; & > label.switch { font-size: 12px; }",
         switch: ".switch { position: relative; display: inline-block; width: 3.5em; height: 1.55em; margin: 0 !important; }",
         switchInput: ".switch input { opacity: 0; width: 0; height: 0; }",
         slider: ".slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #ccc; transition: .4s; }",
-        sliderBefore: '.slider:before { position: absolute; content: ""; height: 1em; width: 1em; left: .35em; bottom: .3em; background-color: white; transition: .4s; }',
-        sliderAlwaysColor: ".slider-always-color { gap: unset !important; .slider { background-color: light-dark(#0075c5, #036cb4) !important; } }",
-        inputChecked: "input:checked + .slider { background-color: light-dark(#0075c5, #036cb4); }",
-        inputFocus: "input:focus + .slider { box-shadow: 0 0 1px light-dark(#0075c5, #036cb4); } input:checked + .slider:before { translate: 1.8em; }",
+        sliderBefore: '.slider:before { position: absolute; content: ""; height: 1em; width: 1em; left: .35em; bottom: .2em; background-color: white; transition: .4s; }',
+        sliderAlwaysColor: ".slider-always-color { gap: unset !important; .slider { background: var(--blueColor) !important; } }",
+        inputChecked: "input:checked + .slider { background: var(--blueColor); }",
+        inputFocus: "input:focus + .slider { box-shadow: 0 0 1px var(--blueColor); } input:checked + .slider:before { translate: 1.8em; }",
         sliderRound: ".slider.round { border-radius: 1em; border: 1px solid #eeeeee90; }",
         sliderRoundBefore: ".slider.round:before { border-radius: 50%; }",
         closure: "} }"
-    }).join(' ');
-    const toggleSliderCSS = addCSSStyleSheet(toggleSliderCSSRules)
-    const sideNavCSSRules = Object.values({
-        scope: "@scope (#sideNavBox) { :scope {",
-        sideNavOverride: ".ms-core-sideNavBox-removeLeftMargin { margin-left: 0 !important; & a { padding: 5px !important; } &",
-        start: "details.sideNavExpando { cursor: pointer;",
-        expandoLI: "&[open] li { border-left: 1px solid light-dark(#000000 ,var(--darkreader-border-ffffff)) !important; margin-left: 3px !important; }",
-        expandoSummaryText: "& summary { padding: 5px; text-wrap-mode: nowrap; }",
-        closure: "} } } }"
-    }).join(' ');
-    const sideNavCSS = addCSSStyleSheet(sideNavCSSRules)
-    !function wonksHover() {
+    });
+    const sideNavCSS = addCSSStyleSheet({
+        scopeStart: "@scope (#sideNavBox) { :scope {",
+        sideNavRoot: "margin: 0 !important; position: sticky; display: block !important; top: 5px; flex: 0 1; height: fit-content;",
+        sideNavMenuExpandoMainDetails: "#sideNavMenuExpandoDetails { display: flex; cursor: pointer;",
+        sideNavMenuExpandoMainDetailsOpen: "&[open] { border-left: 0; height: fit-content; }",
+        sideNavMenuExpandoMainSummary: "#sideNavMenuExpandoSummary { writing-mode: sideways-lr; padding-top: 150px; text-align: end; font-size: 12px; font-weight: 500; background: #70707070; min-height: 300px;",
+        // sideNavMenuExpandoMainSummarySidewaysText: '&::after { content: "Navigation Links" } }',
+        sideNavMenuExpandoMainClosure: "}",
+        subStart: ".ms-core-sideNavBox-removeLeftMargin { margin-left: 2px !important;",
+        subLinks: ".ms-core-listMenu-item { padding: 5px !important; }",
+        subSummaryHover: "li.static:has(> .sideNavExpando):hover summary { background-color: light-dark(#cde6f780, #2f333590) !important; } }",
+        // subLinkHover: "li.static:has(> a):hover { background-color: light-dark(#cde6f7, #344857) !important; }",
+        subDetails: ".sideNavExpando { cursor: pointer; ",
+        subDetailsLi: " & .ms-core-listMenu-item { border-left: 1px solid var(--expandoLiBorder) } }",
+        // subDetailsLi: " & a { border-left: 1px solid var(--expandoLiBorder) } }",
+        subDetailsClosed: '.sideNavExpando .expandoSummaryText::before { content: "+"; margin-right: 0.2rem; }',
+        subDetailsOpen: '.sideNavExpando[open] .expandoSummaryText::before { content: "−"; }',
+        subDetailsOpenBorderBottom: ".sideNavExpando[open] { border-bottom: 1px solid; }",
+        subSummary: ".expandoSummaryText { display: flex; padding: 0 5px 5px 0; margin: 5px 0 0 2px; min-width: 110px; font-variant: all-small-caps; font-size: 14px; line-height: 14px; font-weight: 600; list-style: none; }",
+        scopeClosure: "} }",
+    });
+    !function wonksHoverCSSEvents() {
         const wonksHoverCSS = addCSSStyleSheet()
-        gbl.eles.caseWonksVersion.addEventListener('mouseenter', () => { wonksHoverCSS.replaceSync('.wonks { outline: 1px solid red; }') });
-        gbl.eles.caseWonksVersion.addEventListener('mouseleave', () => { wonksHoverCSS.replaceSync('') });
-        gbl.eles.caseWonksVersion.addEventListener('click', () => { window.open("https://github.com/MECH2-at-Github/CaseWorks/", "_blank") });
-    }();
-    // !function pageSpecificTableCSS() {
-    //     const pageSpecificTableCSSRules = new Map([ // format: ["Alias", [ ['table', 'rules'], ] ],
-    //         ["CaseFile", [ ['table[summary="Document Processing Center"]', ''], ['table[summary="FSE Electronic File Cabinet"]', ''] ] ],
-    //         // ["Alias", [ ['table', 'rules'], ] ],
-    //     ]).get(page.alias)
-    //     if (!pageSpecificTableCSSRules.length) { return };
-    //     addCSSStyleSheet( pageSpecificTableCSSRules.map(([scope, rules]=[]) => "@scope (" + scope + ") { scope: {" + rules + "} }").join(' ') )
-    // }();
-}();
-
-!function globalEvents() {
-    !function pdfPreviewClosers() {
-        mainBody.addEventListener('keydown', keydownEvent => {
-            if (keydownEvent.key !== "Escape") { return };
-            let fullScreenPreview = document.querySelector('body > div[style^="position: fixed; top: 0px; left: 0px; width: 100%; height: 100%;"]')
-            fullScreenPreview?.querySelector('button')?.click()
-            let partialScreenPreview = document.querySelector('body > div[style^="position: fixed; bottom: 20px; right: 20px;"]')
-            partialScreenPreview?.querySelector('div:has(img)')?.click()
-        });
-    }();
-    !function fullScreenPdfScroll() {
-        const pdfPreviewObserver = new MutationObserver(() => {
-            let fullScreenPreview = Array.from(mainBody.children).find(ele => ele.style?.position === "fixed" && ele.style?.top === "0px")
-            if (!fullScreenPreview) { return };
-            let pageUp = fullScreenPreview.querySelectorAll('button')[1]
-            let pageDown = fullScreenPreview.querySelectorAll('button')[2]
-            let scrollTime = Date.now()
-            fullScreenPreview.querySelector('canvas').addEventListener('wheel', wheelEvent => {
-                wheelEvent.preventDefault(); wheelEvent.stopImmediatePropagation(); wheelEvent.stopPropagation();
-                let newScrollTime = Date.now()
-                if (newScrollTime - scrollTime < 150) { return };
-                scrollTime = newScrollTime
-                if (wheelEvent.deltaY > 0) { pageDown?.click() }
-                else if (wheelEvent.deltaY < 0) { pageUp?.click() };
-            });
-        });
-        pdfPreviewObserver.observe(mainBody, { childList: true });
+        gbl.eles.caseWonksVersion?.addEventListener('mouseenter', () => { wonksHoverCSS.replaceSync('.wonks { outline: 1px solid red; }') });
+        gbl.eles.caseWonksVersion?.addEventListener('mouseleave', () => { wonksHoverCSS.replaceSync('') });
+        gbl.eles.caseWonksVersion?.addEventListener('click', () => { window.open("https://github.com/MECH2-at-Github/CaseWorks/", "_blank") });
     }();
 }();
-
 const caseFileCaseData = (() => { // used for case history and fixing page title // fse, mse correct //
     if (page.alias !== "CaseFile") { return };
-    let caseIdNameEle = mainBody.querySelector('h1:not(#pageTitle)')
+    let caseIdNameEle = mainBody.querySelector('h1:not(#pageTitle)'), caseIdNameAncestor = caseIdNameEle.closest('[id^=MSOZoneCell_WebPart]')
     let splitCaseData = { caseNum: undefined, caseName: undefined };
     function getCaseFileDataDetails() {
         if (!caseIdNameEle) { return };
@@ -523,56 +663,20 @@ const caseFileCaseData = (() => { // used for case history and fixing page title
         : caseIdNameEleReplacement.append( createNewEle('div', { textContent: "Client Detail Not Found In Repository For Case " }), caseNumEle )
         caseIdNameEle.replaceWith( caseIdNameEleReplacement );
 
-        caseIdNameEleReplacement.addEventListener('click', clickEvent => { snackBar(splitCaseData.caseNum, "Copied!", true) });
-        caseIdNameEleReplacement.addEventListener('contextmenu', () => { window.open(openLinkFormatter("DocumentDiscovery", splitCaseData.caseNum), "_blank") } );
+        caseIdNameAncestor?.addEventListener('click', clickEvent => { snackBar(splitCaseData.caseNum, "Copied!", true) });
+        caseIdNameAncestor?.addEventListener('contextmenu', () => { window.open(openLinkFormatter("DocumentDiscovery", splitCaseData.caseNum), "_blank") } );
     };
     return splitCaseData;
 })();
-!function sideNavRearrange() {
-    if (!gbl.sideNav.menu) { return };
-    const locateByHref = (href, rootEle=document) => rootEle.querySelector('[href="' + href + '"]')
-    const createExpando = ({ textContent, classList="", style="" }) => {
-        let outerExpando = createNewEle('details', { classList })
-        outerExpando.append( createNewEle('summary', { textContent }) )
-        return outerExpando;
-    };
-    Array.from(gbl.sideNav.menu.querySelectorAll('li:not(:has(>a))'), ele => {
-        let eleSpan = ele.querySelector('span')
-        let expandoEle = createExpando({ textContent: eleSpan.querySelector('.menu-item-text').textContent, classList: "sideNavExpando wonks" })
-        expandoEle.append(ele.querySelector('ul'))
-        eleSpan.replaceWith(expandoEle)
-    }); // "Join Leave Team DocBox", "Admin" //
-    let subsLink = locateByHref(gbl.sideNav.subsLink, gbl.sideNav.menu)?.closest('li')
-    if (subsLink) {
-        let mySubsLink = createNewEle('li', { classList: "static wonks" });
-        let mySubsHref = "/Lists/Subscription/Subscriptions.aspx#InplviewHasha58096de-cccd-44dd-9312-4b41ef7cdffc=FilterField1%3DDocBox-FilterValue1%3D" + caseWonksDataSet?.data?.userName
-        mySubsLink.append( ...arrangeElements(
-            [createNewEle('a', { href: mySubsHref, classList: "ms-core-listMenu-item", }),
-             [createNewEle('span', { textContent: "Manage My Subs" })
-             ],
-            ]));
-        locateByHref(gbl.sideNav.taxonomyList, gbl.sideNav.menu).closest('li')
-            .insertAdjacentElement('afterend', subsLink )
-            .insertAdjacentElement('afterend', mySubsLink )
-    };
-    !function moveCaseWorksLinksToExpando() {
-        let caseWorksLinksExpando = createExpando({ textContent: "CaseWorks Links", classList: "sideNavExpando wonks" })
-        gbl.sideNav.menu.append(...arrangeElements( [ createNewEle('li', { classList: 'static' }), [caseWorksLinksExpando] ]) )
-        caseWorksLinksExpando.append( ...Array.from(gbl.sideNav.menu.querySelectorAll('[href^="https://nct1170.zendesk.com"]'), ele => ele.closest('li') ) );
-    }();
-    Array.from(gbl.sideNav.menu.querySelectorAll('a'), ele => { ele.target = "_blank" })
-}();
 !function addCustomNavBar() {
     if (!ribbon) { return };
     mainBody.insertAdjacentElement( 'afterbegin', gbl.eles.navContainer )
     !function mainPageLink() {
         gbl.eles.navContainer.append( gbl.eles.homePageLink )
-        gbl.eles.homePageLink.addEventListener('click', () => { window.open(openLinkFormatter("Home"), "_self") });
-        gbl.eles.homePageLink.addEventListener('contextmenu', contextmenuEvent => { contextmenuEvent.preventDefault(); window.open(openLinkFormatter("Home"), "_blank"); });
+        gbl.eles.homePageLink?.addEventListener('click', () => { window.open(openLinkFormatter("HomePage"), "_self") });
+        gbl.eles.homePageLink?.addEventListener('contextmenu', contextmenuEvent => { stopEvent(contextmenuEvent, "browser"); window.open(openLinkFormatter("HomePage"), "_blank"); });
     }();
-    !function addVersion() { mainBody.querySelector('#RibbonContainer-TabRowRight').append( gbl.eles.caseWonksVersion ) }();
-    // Link to "All Docs" in Nav Bar? (would need to store the username from the Home Page)
-    // "/Document%20Processing%20Center/Forms/AllItems.aspx?RootFolder=%2FDocument%20Processing%20Center%2F" + caseWonksDataSet.data.userName
+    !function addVersion() { mainBody.querySelector('#RibbonContainer-TabRowRight').replaceChildren( gbl.eles.caseWonksVersion ) }();
 
 //======================== Case_History | New_Tab_Case_Number_Field Section_Start ===================================//
     !function newTabFieldSetup() {
@@ -581,7 +685,7 @@ const caseFileCaseData = (() => { // used for case history and fixing page title
         function removeHistoryFocusClasses() { Array.from(gbl.eles.caseHistory?.querySelectorAll('.caseHistoryFocus, .caseHistoryFocusKB'), ele => { ele.classList.remove('caseHistoryFocus', 'caseHistoryFocusKB') }); };
         function hideCaseHistory() { toggleVisible(gbl.eles.caseHistory, false); removeHistoryFocusClasses() };
         function pageOpenNTF(event, pageNameNTF) {
-            event.preventDefault();
+            stopEvent(event, "browser");
             let enterFromKB = event.key === 'Enter' ? gbl.eles.caseHistory?.querySelector('.caseHistoryFocusKB') : undefined
             if (enterFromKB) {
                 gbl.eles.newTabField.value = Number(enterFromKB.id.split('history')[1])
@@ -617,7 +721,7 @@ const caseFileCaseData = (() => { // used for case history and fixing page title
                     if (!caseFileCaseData.caseNum) { return };
                     const caseIdValTest = (entry) => entry.caseIdValNumber === caseFileCaseData.caseNum, foundDuplicate = caseHistory.findIndex(caseIdValTest)
                     if (foundDuplicate > -1) { caseHistory.splice(foundDuplicate, 1) }
-                    let timestamp = dateFuncs.formatDate(new Date(), "mmddhm"), newHistoryEntry = { caseIdValNumber: caseFileCaseData.caseNum, caseName: caseFileCaseData.caseName, time: timestamp };
+                    let timestamp = dateFuncs.formatDate(new Date(), "mmddhm", true), newHistoryEntry = { caseIdValNumber: caseFileCaseData.caseNum, caseName: caseFileCaseData.caseName, time: timestamp };
                     while (caseHistory.length > 9) { caseHistory.pop() }
                     caseHistory.unshift(newHistoryEntry)
                     localStorage.setItem('MECH2.caseHistoryLS', JSON.stringify(caseHistory));
@@ -636,19 +740,19 @@ const caseFileCaseData = (() => { // used for case history and fixing page title
                 ).forEach(ele => gbl.eles.caseHistory.appendChild(ele));
                 let historyList = [...gbl.eles.caseHistory?.children]
                 !function addEventListenerSection() {
-                    gbl.eles.newTabField.addEventListener('focus', focusEvent => {
+                    gbl.eles.newTabField?.addEventListener('focus', focusEvent => {
                         filterHistory(focusEvent.target.value, undefined)
-                        document.addEventListener('click', hideHistoryClick)
+                        document?.addEventListener('click', hideHistoryClick)
                     });
-                    gbl.eles.newTabField.addEventListener('paste', pasteEvent => {
-                        pasteEvent.preventDefault();
+                    gbl.eles.newTabField?.addEventListener('paste', pasteEvent => {
+                        stopEvent(pasteEvent, "browser");
                         let pastedText = (pasteEvent.clipboardData || window.clipboardData).getData("text").trim()
                         if ( !testCaseNumValidity(pastedText) ) { return };
                         gbl.eles.newTabField.value = testCaseNumValidity(pastedText) ?? ""
                         filterHistory(gbl.eles.newTabField.value, undefined)
                     });
-                    gbl.eles.newTabField.addEventListener('input', inputEvent => { filterHistory(inputEvent.target.value, inputEvent.inputType) });
-                    gbl.eles.caseHistory.addEventListener('click', clickEvent => {
+                    gbl.eles.newTabField?.addEventListener('input', inputEvent => { filterHistory(inputEvent.target.value, inputEvent.inputType) });
+                    gbl.eles.caseHistory?.addEventListener('click', clickEvent => {
                         gbl.eles.newTabField.value = Number(clickEvent.target.closest('div.caseHistoryEntry').id.split('history')[1])
                         gbl.eles.newTabField.select()
                         hideCaseHistory()
@@ -657,8 +761,8 @@ const caseFileCaseData = (() => { // used for case history and fixing page title
                         if (mouseoverEvent.target.closest('div.caseHistoryEntry')?.classList?.contains('caseHistoryFocus')) { return };
                         caseHistoryChangeFocus(mouseoverEvent)
                     });
-                    gbl.eles.newTabField.addEventListener('keydown', keydownEvent => {
-                        keydownEvent.stopImmediatePropagation()
+                    gbl.eles.newTabField?.addEventListener('keydown', keydownEvent => {
+                        stopEvent(keydownEvent, "self")
                         if ( (/(?:[0-9 ]|ArrowLeft|ArrowRight|Backspace|Delete|Home|End|Tab)/).test(keydownEvent.key) || ( keydownEvent.ctrlKey && ['v', 'a', 'x', 'c', 'z'].includes(keydownEvent.key) ) ) { return }; // valid keys, don't do anything //
                         switch (keydownEvent.key) {
                             case 'Enter': pageOpenNTF(keydownEvent, "CaseFile"); break; // TODO: or settings.defaultPageOnEnter //
@@ -667,10 +771,10 @@ const caseFileCaseData = (() => { // used for case history and fixing page title
                             case 'ArrowDown': caseHistoryChangeFocus(keydownEvent); break;
                             default: break;
                         };
-                        keydownEvent.preventDefault()
+                        stopEvent(keydownEvent, "browser");
                     });
-                    gbl.eles.wonksCFButton.addEventListener('click', clickEvent => pageOpenNTF(clickEvent, "CaseFile"));
-                    gbl.eles.wonksDDButton.addEventListener('click', clickEvent => pageOpenNTF(clickEvent, "DocumentDiscovery"));
+                    gbl.eles.wonksCFButton?.addEventListener('click', clickEvent => pageOpenNTF(clickEvent, "CaseFile"));
+                    gbl.eles.wonksDDButton?.addEventListener('click', clickEvent => pageOpenNTF(clickEvent, "DocumentDiscovery"));
                 }();
                 function filterHistory(inputValue, inputType) {
                     if (!inputValue) {
@@ -701,10 +805,103 @@ const caseFileCaseData = (() => { // used for case history and fixing page title
         }();
     }(); //======================== Case_History | New_Tab_Case_Number_Field Section_End ===================================//
 }();
+if (["nctcentralstlouis.caseworkscloud.com"].includes(location.hostname)) { return }; // Primarily for the taxonomy page //
+
+!function globalEvents() {
+    !function pdfPreview() {
+        const fsPdfViewerLocator = () => {
+            let fsPDF = { ele: document.querySelector('body > div[style^="position: fixed; top: 0px; left: 0px; width: 100%; height: 100%;"]'), pageUp: undefined, pageDown: undefined, escape: undefined };
+            if (!fsPDF.ele) { return fsPDF };
+            ({ 0: fsPDF.escape, 1: fsPDF.pageUp, 2: fsPDF.pageDown} = fsPDF.ele.querySelectorAll('button'));
+            fsPDF.canvas = fsPDF.ele.querySelector('canvas');
+            return fsPDF
+        };
+        !function psPdfCloser() {
+            mainBody?.addEventListener('keydown', keydownEvent => {
+                if (keydownEvent.key !== "Escape") { return };
+                let psPdfPreview = document.querySelector('body > div[style^="position: fixed; bottom: 20px; right: 20px;"]')
+                if (psPdfPreview) {
+                    psPdfPreview?.querySelector('div:has(img)')?.click()
+                    return;
+                };
+            });
+        }();
+        !function fsPdf() {
+            let fsPdfFound = 0;
+            const fsPdfObserver = new MutationObserver(() => {
+                let fsPdfViewer = fsPdfViewerLocator()
+                if (!fsPdfViewer.ele) { if (fsPdfFound) { mainBody.removeEventListener('keydown', fsPdfKeys) }; return };
+                fsPdfFound = 1;
+                let fsPdfScrollTime = Date.now()
+                fsPdfViewer.canvas?.addEventListener('wheel', fsPdfScroll);
+                mainBody?.addEventListener('keydown', fsPdfKeys)
+                function fsPdfKeys(keydownEvent) {
+                    switch(keydownEvent.key) { // home and end don't work - can change number but events won't fire the page change (tried doInput, doBlur, etc.) //
+                        case "Escape": stopEvent(keydownEvent, "bubble"); fsPdfViewer?.escape?.click(); break;
+                        case "PageUp":
+                        case "ArrowUp": stopEvent(keydownEvent, "all"); fsPdfViewer?.pageUp?.click(); break;
+                        // case "ArrowUp": stopEvent(keydownEvent, "bubble", "browser"); fsPdfViewer?.pageUp?.click(); break;
+                        case "PageDown":
+                        case "ArrowDown": stopEvent(keydownEvent, "all"); fsPdfViewer?.pageDown?.click(); break;
+                        // case "ArrowDown": stopEvent(keydownEvent, "bubble", "browser"); fsPdfViewer?.pageDown?.click(); break;
+                        default: break;
+                    };
+                };
+                function fsPdfScroll(wheelEvent) {
+                    stopEvent(wheelEvent, "all")
+                    let fsPdfScrollTimeNew = Date.now()
+                    if (fsPdfScrollTimeNew - fsPdfScrollTime < 150) { return };
+                    fsPdfScrollTime = fsPdfScrollTimeNew
+                    if (wheelEvent.deltaY > 0) { fsPdfViewer?.pageDown?.click() }
+                    else if (wheelEvent.deltaY < 0) { fsPdfViewer?.pageUp?.click(); };
+                };
+            });
+            fsPdfObserver.observe(mainBody, { childList: true });
+        }();
+    }();
+}();
+
+!function sideNavRearrange() {
+    if (!gbl.sideNav.menu) { return };
+    let sideNavStartsClosed = ["DocDisc", "CaseFile"].includes(page.alias)
+    !function sideNavIntoExpando() {
+        mainBody.querySelector('#sideNavBox')?.append( createExpandoContainer({ textContent: "Navigation Links", id: "sideNavMenuExpando", open: (!sideNavStartsClosed ? "true" : ""), childList: [ mainBody.querySelector('#DeltaPlaceHolderLeftNavBar') ] }) )
+    }();
+    !function collapseIntoExpandos() { // "Join Leave Team DocBox", "Admin" //
+        Array.from(gbl.sideNav.menu.querySelectorAll('li:not(:has(>a, >details))'), ele => {
+            let eleSpan = ele.querySelector('span'), eleText = eleSpan.querySelector('.menu-item-text').textContent
+            let expandoEle = createExpandoContainer({ textContent: eleText, detailsClassList: "sideNavExpando", summaryClassList: "expandoSummaryText wonks", childList: [ele.querySelector('ul')] })
+            gbl.sideNav.expandos[eleText.replaceAll(" ", "")] = expandoEle // adding to the gbl object //
+            eleSpan.replaceWith(expandoEle)
+        });
+    }();
+    !function addAllDocsLink() {
+        if (!caseWonksDataSet.data.userName || caseWonksDataSet.settings.allDocs === 0) { return };
+            addSideNavLink("/Document%20Processing%20Center/Forms/AllItems.aspx?RootFolder=%2FDocument%20Processing%20Center%2F" + caseWonksDataSet.data.userName, "All My Docs", gbl.sideNav.hrefs.docProcessCenter)
+    }();
+    !function moveScanLinksToExpando() {
+        let caseWorksScanExpando = createExpandoContainer({ textContent: "Import/Scan", detailsClassList: "sideNavExpando", open: (caseWonksDataSet.settings?.startScanNavExpanded ?? true), summaryClassList: "expandoSummaryText wonks",
+                                                           childList: [...Array.from(gbl.sideNav.menu.querySelectorAll('[href^="/_layouts/15/NCT.Scan/Scan.aspx?Source"]'), ele => ele.closest('li') )] });
+        gbl.sideNav.expandos?.JoinLeaveTeamDocBox?.parentElement.insertAdjacentElement('beforebegin', ...arrangeElements([ createNewEle('li', { classList: "static", }), [caseWorksScanExpando] ]));
+    }();
+    !function moveSubLinksToExpando() {
+        let subsLink = locateByHref(gbl.sideNav.hrefs.subsLink, gbl.sideNav.menu)?.closest('li')
+        if (!subsLink) { return };
+        let caseWorksSubExpando = createExpandoContainer({ textContent: "Subscriptions", detailsClassList: "sideNavExpando", open: (caseWonksDataSet.settings?.startSubNavExpanded ?? true), summaryClassList: "expandoSummaryText wonks", childList: [subsLink] })
+        gbl.sideNav.expandos?.JoinLeaveTeamDocBox?.parentElement.insertAdjacentElement('beforebegin', ...arrangeElements([ createNewEle('li', { classList: "static", }), [caseWorksSubExpando] ]))
+        addSideNavLink("/Lists/Subscription/Subscriptions.aspx#InplviewHasha58096de-cccd-44dd-9312-4b41ef7cdffc=FilterField1%3DDocBox-FilterValue1%3D" + caseWonksDataSet?.data?.userName, "Manage My Subs", gbl.sideNav.hrefs.subsLink)
+    }();
+    !function moveCaseWorksLinksToExpando() {
+        let caseWorksLinksExpando = createExpandoContainer({ textContent: "CaseWorks Links", detailsClassList: "sideNavExpando", summaryClassList: "expandoSummaryText wonks",
+                                                            childList: [...Array.from(gbl.sideNav.menu.querySelectorAll('[href^="https://nct1170.zendesk.com"]'), ele => ele.closest('li') )] })
+        gbl.sideNav.menu.append(...arrangeElements( [ createNewEle('li', { classList: "static", }), [caseWorksLinksExpando] ]) )
+    }();
+    Array.from(gbl.sideNav.menu.querySelectorAll('a'), ele => { ele.target = "_blank" });
+}();
+
 const popupWindow = {
     iterationCount: 0,
     popupEles: { popupTLO: undefined, popupIframe: undefined, popupIframeContainer: undefined, popupRootNode: undefined, titleSpanFirstWordLowerCase: undefined, },
-    // popupEles: { popupTLO: undefined, popupIframe: undefined, popupIframeContainer: undefined, popupTitleField: undefined, popupRootNode: undefined, editDropDown: undefined, popupDocBox: undefined, editFileToEFC: undefined, editReviewed: undefined, editP: undefined, titleSpanFirstWordLowerCase: undefined, },
     watchForWindow() {
         verbose("watchForWindow: watching for new popup windows")
         let popupEles = this.popupEles
@@ -721,45 +918,26 @@ const popupWindow = {
     watchWindow() {
         let popupEles = this.popupEles
         const popupObserver = new MutationObserver(() => {
-            // popupEles.titleSpanFirstWordLowerCase = popupEles.popupTLO.querySelector('div.ms-dlgTitle h1#dialogTitleSpan')?.textContent?.split(" ")[0]
-            // verbose(popupEles.titleSpanFirstWordLowerCase)
-            // if (popupEles.titleSpanFirstWordLowerCase === "Working") { popupEles.titleSpanFirstWordLowerCase = undefined; return };
-            // popupEles.popupRootNode = popupEles.popupTLO.querySelector('.ms-dlgFrameContainer')?.querySelector('iframe')?.contentDocument // #document
-            // popupEles.popupTLO.focus()
-            // if (popupEles.popupRootNode) {
-            //     popupEles.popupIframeHTML = popupEles.popupRootNode.documentElement // html level //
-            //     popupEles.popupIframeContainer = popupEles.popupTLO.querySelector('.ms-dlgFrameContainer')
-            //     popupEles.popupIframe = popupEles.popupIframeContainer.querySelector('iframe')
-            //     popupEles.popupDocBox = popupEles.popupRootNode.querySelector('select[title="DocBox"]')
-            //     popupEles.popupMaxis = popupEles.popupRootNode.querySelector('input[title="MAXIS"]')
-            //     popupEles.popupTitleField = popupEles.popupRootNode.querySelector('input:is([title="Title Required Field"],[title="DocType Required Field"])')
-            // };
             if (!this.watchWindowFunc()) { return };
             popupObserver.disconnect()
-            // this.popupWindowCategory()
-            // this.watchForWindowRemoval()
         });
-        // if (this.watchWindowFunc()) {
-        //     // this.popupWindowCategory()
-        //     // this.watchForWindowRemoval()
-        //     return;
-        // };
         if (!this.watchWindowFunc()) { popupObserver.observe(popupEles.popupTLO, { childList: true, subtree: true }); };
-        // popupObserver.observe(popupEles.popupTLO, { childList: true, subtree: true });
     },
     watchWindowFunc() {
         let popupEles = this.popupEles
         popupEles.titleSpanFirstWordLowerCase = popupEles.popupTLO.querySelector('div.ms-dlgTitle h1#dialogTitleSpan')?.textContent?.split(" ")[0].trim().toLowerCase()
         if (popupEles.titleSpanFirstWordLowerCase === "working") { popupEles.titleSpanFirstWordLowerCase = undefined; return 0 };
         popupEles.popupRootNode = popupEles.popupTLO.querySelector('.ms-dlgFrameContainer')?.querySelector('iframe')?.contentDocument // #document
+        // popupEles.popupRootNode.querySelector('head').append( createNewEle('style', { textContent: gbl.popup.css }) ); // popupCSS
         popupEles.popupTLO.focus()
         if (popupEles.popupRootNode) {
             popupEles.popupIframeHTML = popupEles.popupRootNode.documentElement // html level //
             popupEles.popupIframeContainer = popupEles.popupTLO.querySelector('.ms-dlgFrameContainer')
             popupEles.popupIframe = popupEles.popupIframeContainer.querySelector('iframe')
-            popupEles.popupDocBox = popupEles.popupRootNode.querySelector('select[title="DocBox"]')
-            popupEles.popupMaxis = popupEles.popupRootNode.querySelector('input[title="MAXIS"]')
-            popupEles.popupTitleField = popupEles.popupRootNode.querySelector('input:is([title="Title Required Field"],[title="DocType Required Field"])')
+            popupEles.popupDocBox = popupEles.popupRootNode.querySelector('select:is([title="DocBox"], [title="DocBox Required Field"])')
+            popupEles.popupMaxis = popupEles.popupRootNode.querySelector('input:is([title="MAXIS"], [title="MAXIS Required Field"])')
+            popupEles.popupTitleField = popupEles.popupRootNode.querySelector('input:is([title="Title Required Field"], [title="DocType Required Field"])')
+            popupEles.s4workspace = popupEles.popupRootNode.querySelector('#s4-workspace')
         };
         this.popupWindowCategory()
         this.watchForWindowRemoval()
@@ -781,6 +959,7 @@ const popupWindow = {
             verbose("watchForWindowRemoval: popupTLO removed");
             this.resetBaseValues(true)
             this.watchForWindow()
+            mainBody.querySelector('.ms-contextmenu-overlay')?.remove()
         // } else if (this.popupEles.popupRootNode.documentURI === "about:blank") {
         //     verbose("watchForWindowRemoval: popupRootNode.documentURI = 'about:blank'. Returning to watchWindow");
         //     if (this.iterationCount++ >= 2) { return 0 }
@@ -800,34 +979,79 @@ const popupWindow = {
         else { Object.keys(popupEles).forEach(key => { if (key === "popupTLO") { return }; this.popupEles[key] = undefined }) }
     },
     popupWindowCategory() {
+        verbose("popupWindowCategory: " + this.popupEles.titleSpanFirstWordLowerCase)
         switch(this.popupEles.titleSpanFirstWordLowerCase) {
             case "connect": this.connectYourSMI(); break;
             case "document": this.editProperties(); break;
+            case "edit": this.editMultipleDocs(); break;
+            case "fse": this.removePending(); break;
+            case "set": this.setPending(); break;
             case "subscription": this.subscriptionWindow(); break;
             case "version": break;
             default: break;
         };
     },
+    removePending() { doClick(this.popupEles.popupRootNode.querySelector('.ms-formtable')?.querySelector('[title="Pending Status"]')?.parentElement.querySelector('input')) }, // sets pending to false //
+    editMultipleDocs() { Array.from(this.popupEles.popupRootNode.querySelectorAll('#trSaveCancel, #trSaveCancel > td[style]'), ele => ele.removeAttribute('style') ); },
     editProperties() {
         let popupEles = this.popupEles
-        popupEles.popupRootNode.querySelector('head').append( createNewEle('style', { textContent: "tr > div.wonks { height: 29px; line-height: 29px; } span.ms-metadata { display: none !important; } #s4-workspace { overflow-y: scroll; }" }) );
-        popupEles.popupIframeContainer.append(createNewEle('style', { textContent: "@scope { iframe { height: " + popupEles.popupIframeHTML.offsetHeight + "px !important; max-height: 93vh; } }" }))
+        // popupEles.popupRootNode.querySelector('head').append( createNewEle('style', { textContent: "tr > div.wonks { height: 29px; line-height: 29px; } .ms-metadata { display: none !important; } #s4-workspace { overflow-y: scroll; }" }) );
+        // popupEles.popupIframeContainer.append(createNewEle('style', { textContent: "@scope { iframe { height: " + popupEles.popupIframeHTML.offsetHeight + "px !important; max-height: 93vh; } }" }))
         popupEles.editFileToEFC = popupEles.popupRootNode.querySelector('select[title="File to EFC"]')
         popupEles.editReviewed = popupEles.popupRootNode.querySelector('select[title="Reviewed"]')
         popupEles.editP = popupEles.popupRootNode.querySelector('input[title="P"]')
         popupEles.editDropDown = popupEles.popupRootNode.querySelector('#ui-id-2') // doc type drop down, only visible when changing doc type //
+        // if (!popupEles.editP) { // View Properties has the same title //
+        //     popupEles.URL = popupEles.popupRootNode.querySelector('#SPFieldURL > a')
+        //     if (!popupEles.URL) { return };
+        //     popupEles.URL.textContent = decodeURIComponent(popupEles.URL.textContent)
+        //     return;
+        // };
         !function changeInputsToRadios() {
-            let pRow = popupEles.editP?.closest('tr')
-            if (!pRow) { return };
-            pRow.querySelector('nobr').textContent = "Priority"
-            let radioConverts = [popupEles.editFileToEFC, popupEles.editReviewed, popupEles.editP].forEach(ele => { radioKilledTheOtherinputsStar(ele) });
+            let radioEles = {
+                editP: { ele: popupEles.editP, name: "Priority", textContent: "Priority " + gbl.icons.priority },
+                editFileToEFC: { ele: popupEles.editFileToEFC, name: "FileToEFC", textContent: "File to EFC " + gbl.icons.fileToEFC },
+                editReviewed: { ele: popupEles.editReviewed, name: "Reviewed", textContent: "Reviewed " + gbl.icons.reviewed },
+            };
+            Object.values(radioEles).forEach(({ele, textContent, name}) => {
+                let tr = ele.closest('tr')
+                if (!tr) { return };
+                tr.querySelector('nobr').textContent = textContent;
+                radioKilledTheOtherinputsStar(ele, name)
+            })
         }();
-        if (caseWonksDataSet.data.userName) {
-            popupEles.popupDocBox.closest('tr').append( createNewEle('style', { textContent: "@scope { br { display: none; } select, button { display: inline-block; } }" }) )
-            let epDocBoxButton = createNewEle('button', { type: "button", classList: "wonks wonks-button", textContent: "➔ " + caseWonksDataSet.data.userName, })
-            popupEles.popupDocBox?.closest('td').append(epDocBoxButton)
-            epDocBoxButton.addEventListener('click', () => { popupEles.popupDocBox.value = caseWonksDataSet.data.userName })
+        !function rearrangePendTable() {
+            if ( !"00 - General Record - Financial Services".includes(popupEles.popupRootNode.querySelector('[title="Content Type"] option:checked').textContent) ) { return };
+            popupEles.pendOwnDateSpan = popupEles.popupRootNode.querySelector('span[title="Pending Status: Specify your own value:"]')
+            popupEles.pendOwnDateRadio = popupEles.pendOwnDateSpan?.querySelector('input')
+            popupEles.pendOwnDateTextInput = popupEles.popupRootNode.querySelector('input[title="Pending Status: Specify your own value:"]')
+            popupEles.pendOwnDateTextInput?.parentElement?.remove()
+            popupEles.dateReceived = popupEles.popupRootNode.querySelector('input[title="Date Received"]')
+            popupEles.pendingStatus = popupEles.popupRootNode.querySelector('select[title="Pending Status"]')
+            popupEles.pendDate = popupEles.popupRootNode.querySelector('input[title="Pend Date"]')
+            popupEles.shortNote = popupEles.popupRootNode.querySelector('[title="Short Note/Next Step"]')
+            popupEles.pendOwnDateSpan?.append(popupEles.pendOwnDateTextInput)
+            popupEles.pendOwnDateTextInput.style.marginLeft = "5px"
+            popupEles.pendingStatus?.parentElement?.setAttribute("style", "border-bottom: 5px solid transparent !important;")
+            popupEles.pend25days = createNewEle('button', { type: "button", textContent: "25 Days After Receipt", classList: "wonks wonks-button wonks-button-inline" });
+            popupEles.pend25days?.addEventListener('click', pend25daysButton);
+            popupEles.pendingStatus?.insertAdjacentElement('afterend', popupEles.pend25days)
+        }();
+        popupEles.popupIframeContainer.append(createNewEle('style', { textContent: "@scope { iframe { height: " + popupEles.popupIframeHTML.offsetHeight + "px !important; } }" }))
+        function pend25daysButton() {
+            if (!popupEles.dateReceived.value) { popupEles.dateReceived.select(); popupEles.dateReceived.style.outline = "1px solid red"; return }; // get fancier in future //
+            popupEles.pendOwnDateRadio.click()
+            popupEles.pendOwnDateTextInput.value = "25 Days After Receipt"
+            popupEles.pendDate.value = dateFuncs.formatDate(dateFuncs.addDays(popupEles.dateReceived.value, 25), "mdyyyy")
+            popupEles.shortNote.value = [popupEles.shortNote.value, "Processed. Denies: " + dateFuncs.formatDate(dateFuncs.addDays(popupEles.dateReceived.value, 30), "mdyy")].join(" ")
         };
+        !function addSelfDocBoxButton() {
+            if (!caseWonksDataSet.data.userName) { return };
+            popupEles.popupDocBox.closest('tr').append( createNewEle('style', { textContent: "@scope { br { display: none; } }" }) );
+            let epDocBoxButton = createNewEle('button', { type: "button", classList: "wonks wonks-button wonks-button-inline", textContent: "➔ " + caseWonksDataSet.data.userName, })
+            popupEles.popupDocBox?.closest('td').append(epDocBoxButton)
+            epDocBoxButton?.addEventListener('click', () => { popupEles.popupDocBox.value = caseWonksDataSet.data.userName })
+        }();
         const popupDropDownObserver = new MutationObserver(() => { this.checkDocType() });
         popupDropDownObserver.observe(popupEles.editDropDown, { attributes: true, attributeFilter: ['style'] });
         this.checkDocType()
@@ -837,35 +1061,25 @@ const popupWindow = {
         if (!popupEles.popupTitleField) { return };
         if (["BULK", "MNB0"].includes( popupEles.popupTitleField.value.slice(0, 9).replace(/^\d\.\d\d? /, '').slice(0, 4) )) { popupEles.popupTitleField.setAttribute('style', "color: red !important;") }
         else { popupEles.popupTitleField.removeAttribute('style') };
-        if (!popupEles.epAddSubButton?.isConnected && ["DHS3550"].includes(popupEles.popupTitleField.value.split(" ")[0])) { this.addSubButton(popupEles.popupRootNode) }
-        else { popupEles.epAddSubButton?.remove() };
+        if (!popupEles.subAssistSaveButton?.isConnected && ["DHS3550"].includes(popupEles.popupTitleField.value.split(" ")[0])) {
+            this.subAssistAddButtonsAndEvents(this.editPropertiesSubAssist)
+        } else { popupEles.subAssistSaveButton?.remove() };
     },
-    addSubButton() {
-        let popupEles = this.popupEles
+    editPropertiesSubAssist(popupEles) {
         let epEles = {
             epFirstName: popupEles.popupRootNode.querySelector('[title="First Name"]'),
             epLastName: popupEles.popupRootNode.querySelector('[title="Last Name"]'),
-            epShortNote: popupEles.popupRootNode.querySelector('[title="Short Note/Next Step"]'),
         };
-        popupEles.epAddSubButton = createNewEle('button', { type: "Button", textContent: "Sub Assist", id: "subButton", classList: "wonks" });
-        !function appendAddSubButton() {
-            let epDocSetTd = popupEles.popupRootNode.querySelector('[title="DocSet"]')?.closest('td');
-            if (!epDocSetTd) { return };
-            Object.assign(epDocSetTd, { style: "width: unset; display: flex; justify-content: space-between;" });
-            epDocSetTd.append(popupEles.epAddSubButton)
-            popupEles.epAddSubButton.addEventListener('click', () => {
-                popupEles.editP.checked = true
-                epEles.epShortNote.value = "sub'd"
-                localStorage.setItem('CaseWonks.subAssist', JSON.stringify({ maxis: popupEles.popupMaxis.value, name: epEles.epFirstName.value + " " + epEles.epLastName.value, docBox: popupEles.popupDocBox.value }));
-                let epSubParam = popupEles.popupDocBox.closest('tr').style.display === "none" ? "SortField%3DCreated-SortDir%3DDesc" : "FilterField1%3DDocBox-FilterValue1%3D" + popupEles.popupDocBox.value // can't use openLinkFormatter without adding another param to the function //
-                window.open("/Lists/Subscription/Subscriptions.aspx#InplviewHasha58096de-cccd-44dd-9312-4b41ef7cdffc=" + epSubParam, "_blank")
-            });
-        }();
+        popupEles.popupRootNode.querySelector('#PriorityYes')?.click()
+        popupEles.shortNote.value = "sub'd"
+        localStorage.setItem('CaseWonks.subAssist', JSON.stringify({ maxis: popupEles.popupMaxis.value, name: epEles.epFirstName.value + " " + epEles.epLastName.value, docBox: popupEles.popupDocBox.value }));
+        let epSubParam = popupEles.popupDocBox.closest('tr').style.display === "none" ? "SortField%3DCreated-SortDir%3DDesc" : "FilterField1%3DDocBox-FilterValue1%3D" + popupEles.popupDocBox.value // can't use openLinkFormatter without adding another param to the function //
+        window.open("/Lists/Subscription/Subscriptions.aspx#InplviewHasha58096de-cccd-44dd-9312-4b41ef7cdffc=" + epSubParam, "_blank")
     },
     connectYourSMI() {
-        return; // something/everything is getting replaced during this event, and I can't figure out where/when to reset //
+        return; // something/everything is getting replaced during this event, and I can't figure out where/when to reset // relates to about:blank above //
         let popupEles = this.popupEles
-        popupEles.popupIframe.addEventListener('load', loadEvent => { verbose(loadEvent?.destination?.url)} )
+        popupEles.popupIframe?.addEventListener('load', loadEvent => { verbose(loadEvent?.destination?.url)} )
         const smiObserver = new MutationObserver(() => {
             // let smiForm = popupEles.popupRootNode?.querySelector('form')
             // if (!smiForm) { return };
@@ -878,36 +1092,69 @@ const popupWindow = {
         // verbose(popupEles.popupIframeHTML)
         // verbose(popupEles.popupRootNode)
     },
+    subAssistAddButtonsAndEvents(subAssistFn) {
+        let popupEles = this.popupEles
+        let cancelButton = popupEles.popupRootNode.querySelector('[id$=toolBarTbl_RightRptControls_ctl01_ctl00_diidIOGoBack]'),
+            saveButton = popupEles.popupRootNode.querySelector('[id$=toolBarTbl_RightRptControls_ctl00_ctl00_diidIOSaveItem]')
+        let clearSubDataButton = createNewEle('button', { type: "Button", textContent: "Clear Sub Data", id: "clearSubData", classList: "wonks-button", style: "padding-inline: 5px;" })
+        popupEles.subAssistSaveButton = createNewEle('button', { type: "Button", textContent: "Sub Assist", id: "subButton", classList: "wonks-button" });
+        let buttonArray = [[saveButton, popupEles.subAssistSaveButton]]
+        if (page.alias === "Subs") { buttonArray.push([cancelButton, clearSubDataButton]) };
+        let addedButtons = Array.from(buttonArray, ([existingButton, newButton]=[]) => {
+            existingButton.parentElement.style.paddingBottom = "7px"
+            existingButton.closest('table').append(...arrangeElements([
+                createNewEle('tr'),
+                [createNewEle('td'),
+                 [newButton
+                 ]
+                ],
+            ]));
+            newButton.addEventListener('click', doSubAssist)
+        });
+        saveButton.closest('.ms-formtoolbar').style.marginBottom = "0"
+        Object.assign(saveButton.closest('.ms-webpartzone-cell'), { style: "margin-bottom: 15px; overflow-x: hidden;" })
+        function doSubAssist(clickEvent) {
+            switch(clickEvent.target) {
+                case popupEles.subAssistSaveButton:
+                    subAssistFn(popupEles);
+                    break;
+                case clearSubDataButton:
+                    localStorage.removeItem('CaseWonks.subAssist')
+                    Array.from([popupEles.popupMaxis, popupEles.popupDocBox, popupEles.popupTitleField ], ele => { ele.value = ""})
+                    break;
+                default: break;
+            };
+        };
+    },
     subscriptionWindow() {
         let popupEles = this.popupEles
         popupEles.popupTitleField = popupEles.popupRootNode.querySelector('[title="Title Required Field"]')
         if (gbl.refVars.wonksSubAssistLS && window.location.hash.includes("DocBox-FilterValue") && !popupEles.popupTitleField.value) {
-            let addSubContainer = createNewEle('td', { classList: "wonks" }), clearSubData = createNewEle('button', { type: "Button", textContent: "Clear Sub Data", id: "clearSubData", classList: "wonks-button" }),
-                addSubEnterDataButton = createNewEle('button', { type: "Button", textContent: "Sub Assist", id: "subButton", classList: "wonks-button" });
-            addSubContainer.append(addSubEnterDataButton)
-            popupEles.popupRootNode.querySelector('.ms-toolbar input[id*=toolBarTbl_]').closest('td').insertAdjacentElement('beforebegin', clearSubData).insertAdjacentElement('beforebegin', addSubContainer)
-            addSubEnterDataButton.addEventListener('click', () => {
-                popupEles.popupMaxis.value = gbl.refVars.wonksSubAssistLS.maxis
-                popupEles.popupDocBox.value = gbl.refVars.wonksSubAssistLS.docBox
-                popupEles.popupTitleField.value = gbl.refVars.wonksSubAssistLS.name
-                localStorage.removeItem('CaseWonks.subAssist')
-            });
-            clearSubData.addEventListener('click', () => { localStorage.removeItem('CaseWonks.subAssist') });
-        } else { popupEles.popupTitleField.focus() };
+            this.subAssistAddButtonsAndEvents(this.subscriptionWindowSubAssist)
+        } else { popupEles.popupTitleField?.focus() };
     },
-}; // mostly for edit properties and subscription //
+    subscriptionWindowSubAssist(popupEles) {
+        popupEles.popupMaxis.value = gbl.refVars.wonksSubAssistLS.maxis
+        popupEles.popupDocBox.value = gbl.refVars.wonksSubAssistLS.docBox
+        popupEles.popupTitleField.value = gbl.refVars.wonksSubAssistLS.name
+    },
+    setPending() {
+        return;
+    // #ctl00_PlaceHolderMain_rdlPendingStatus_4
+    },
+};
 popupWindow.watchForWindow();
 // 〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓
 // //////////////////////////////////////////////////////////////////////////////// PAGE_SPECIFIC SECTION START \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
 !function pageSpecificChanges() {
     try {
         switch(page.alias) {
-            case "AllItems": { AllItems(); break; }
+            // case "AllItems": { AllItems(); break; }
             case "CaseFile": { CaseFile(); break; }
-            case "DocBox": { DocBox(); break; }
+            // case "DocBox": { DocBox(); break; }
             case "DocDisc": { DocDisc(); break; }
-            case "eSign": { eSign(); break; }
-            case "Home": { HomePage(); break; }
+            // case "eSign": { eSign(); break; }
+            case "HomePage": { HomePage(); break; }
             case "Scan": { Scan(); break; }
             case "Subs": { Subs(); break; }
             default: break;
@@ -915,7 +1162,7 @@ popupWindow.watchForWindow();
     } catch(err) { console.info(err) };
 }();
 function AllItems() {
-    countDocs()
+    // countTotalDocsOnPage()
     //slider to hide pending?
 };
 function CaseFile() {
@@ -923,96 +1170,145 @@ function CaseFile() {
     !function fixPageTitle() {
         document.querySelector('title').textContent = caseFileCaseData.caseName + " - " + caseFileCaseData.caseNum
     }();
-    Array.from(document.querySelectorAll('td:has(>a[href="javascript:"])'), td => {
-        let tdTextChild = td.childNodes[1], tdTaxText = tdTextChild.textContent.replace(":", "").trim(), taxSwapMatch = taxonomySwaps.get(tdTaxText)
-        if (!taxSwapMatch) { return };
-        tdTextChild.textContent = " : " + taxSwapMatch + " "
-    });
+    !function changeDpcTaxonomyLabels() {
+        Array.from(document.querySelectorAll('td:has(>a[href="javascript:"])'), td => {
+            let tdTextChild = td.childNodes?.[1], tdTaxText = tdTextChild?.textContent?.replace(":", "")?.trim(), taxSwapMatch = taxonomySwaps.get(tdTaxText)
+            if (!taxSwapMatch) { return };
+            tdTextChild.textContent = " : " + taxSwapMatch + " "
+        });
+    }();
+    // document.querySelector('#TabHeads3')?.addEventListener('click', () => {
+    //     modifyDocumentTables( document.querySelector('#NCT_CrossListView [summary="MNsure EFC"]') )
+    // }); // need to figure out how to generify table header variable assignment //
 };
 function DocBox() {
-    countDocs()
+    // countTotalDocsOnPage()
     //slider to hide pending?
 };
 function DocDisc() {
-    mainBody.querySelector('.GoTd')?.removeAttribute('rowspan')
-    addCSSStyleSheet(".DDTable { & td:not(:has(input, a)) { text-align: right; } & td:has(select) { padding: 0 !important; } td.GoTd { position: unset; margin: 0; } } h2 { display: flex; gap: 40px; align-items: center; padding: 0 3px !important; & > a { border: none !important; } }")
+    !function fixPageTitle() {
+        let searchCaseNum = window.location.search?.split(gbl.refVars.edition.docDiscSearch + "=")?.[1]?.split("&")[0]
+        if (!searchCaseNum) { return };
+        document.querySelector('title').textContent = searchCaseNum + " - Document Discovery"
+    }();
 
+};
+function DocDiscNotifications() {
     const dpcH2 = document.querySelector('h2.ms-webpart-titleText:has(>a[href="/Document%20Processing%20Center"])')
-    const fromCaseFile = document.referrer.includes("https://" + editionCode + countyCode + ".caseworkscloud.com/CWRF/Case%20File.aspx") ? "checked" : ""
+    const fromCaseFile = document.referrer.includes("https://" + editionCode + countyCode + ".caseworkscloud.com/CWRF/Case%20File.aspx")
 
-    gbl.eles.hideNotificationsSlider = createSlider({ textContent: "Hide Notifications", title: "Show or Hide 'Notification' rows.", checked: fromCaseFile, id: "hideNotificationsSliderCheck" })
-    gbl.eles.hideNotificationsStyle = addCSSStyleSheet(fromCaseFile === "checked" ? ".hideNotifications { display: none; }" : ".hideNotifications {}")
-    gbl.eles.hideNotificationsSlider.checkbox?.addEventListener('click', clickEvent => { toggleSliderVisibility(clickEvent.target.checked, "hideNotifications", gbl.eles.hideNotificationsStyle) });
+    let notificationCount = document.querySelectorAll('.hideNotifications').length, deletedCount = document.querySelectorAll('.hideDeleted').length
+    if (notificationCount) { addNotificationSlider(); addSelectNotificationsButton(); };
+    if (deletedCount) { addDeletedSlider(); };
 
-    gbl.eles.hideDeletedSlider = createSlider({ textContent: "Hide Deleted", title: "Show or Hide 'DeletedDPC' rows.", checked: "checked", id: "hideDeletedSliderCheck" })
-    gbl.eles.hideDeletedStyle = addCSSStyleSheet(".hideDeleted { display: none; }")
-    gbl.eles.hideDeletedSlider?.checkbox.addEventListener('click', clickEvent => { toggleSliderVisibility(clickEvent.target.checked, "hideDeleted", gbl.eles.hideDeletedStyle) });
-
-    gbl.eles.navContainer?.append(gbl.eles.hideNotificationsSlider.container, gbl.eles.hideDeletedSlider.container)
-
-    setTimeout(() => {
-        !!window.location.search && mainBody.querySelector('#contentBox')?.scrollIntoView({ inline: "start" })
-        if (document.querySelectorAll('.hideNotifications').length) { addSelectNotificationsButton() };
-    }, 500);
-
+    function addNotificationSlider() {
+        gbl.eles.hideNotificationsSlider = createSlider({ textContent: "Hide Notifications", title: "Show or Hide 'Notification' rows.", checked: fromCaseFile, id: "hideNotificationsSliderCheck" })
+        gbl.eles.hideNotificationsStyle = addCSSStyleSheet( fromCaseFile ? ".hideNotifications { display: none; }" : ".hideNotifications {}" )
+        gbl.eles.hideNotificationsSlider.checkbox?.addEventListener('click', clickEvent => { toggleSliderVisibility(clickEvent.target.checked, "hideNotifications", gbl.eles.hideNotificationsStyle) });
+        gbl.eles.navContainer?.append(gbl.eles.hideNotificationsSlider.container)
+    };
     function addSelectNotificationsButton() {
+        addCSSStyleSheet("h2 { display: flex; gap: 40px; align-items: center; padding: 0 3px !important; > a { border: none !important; } }")
         gbl.eles.selectNotifications = createNewEle('button', { type: "button", textContent: "Select Notifications", style: "color: light-dark(#222, #efefef); border-radius: 6px; padding: 5px 10px;", classList: "hideNotifications wonks" })
         dpcH2.append(gbl.eles.selectNotifications)
-        gbl.eles.selectNotifications.addEventListener('click', () => {
+        gbl.eles.selectNotifications?.addEventListener('click', () => {
             document.querySelector('.s4-itm-selected') && doClick(document.querySelector('.s4-itm-selected'))
             Array.from( document.querySelectorAll('tr.hideNotifications:not(.s4-itm-selected, .hideDeleted)'), tr => doClick(tr.children[0]) )
         });
     };
+    function addDeletedSlider() {
+        gbl.eles.hideDeletedSlider = createSlider({ textContent: "Hide Deleted", title: "Show or Hide 'DeletedDPC' rows.", checked: "checked", id: "hideDeletedSliderCheck" })
+        gbl.eles.hideDeletedStyle = addCSSStyleSheet(".hideDeleted { display: none; }")
+        gbl.eles.hideDeletedSlider?.checkbox?.addEventListener('click', clickEvent => { toggleSliderVisibility(clickEvent.target.checked, "hideDeleted", gbl.eles.hideDeletedStyle) });
+        gbl.eles.navContainer?.append(gbl.eles.hideDeletedSlider.container)
+    };
 };
 function eSign() {
-    countDocs()
+    // countTotalDocsOnPage()
 };
 function HomePage() {
-    !function shrinkHomePageMessage() {
-        const messageTr = mainBody.querySelector('.ms-rtestate-field > div')?.closest('tr')
-        if (messageTr && (/^[\u200b\n]+$/).test(messageTr.innerText)) { messageTr.style.display = "none" } // ​ is copied from the page // unicode is \u200b // (/^​\n+​$/) //
-        else {
-            Array.from(mainBody.querySelectorAll('.ms-rtestate-field div'))?.filter(div => div.textContent.length < 5)?.forEach( emptyDiv => emptyDiv.remove() )
-        };
+    const homePageCSS = addCSSStyleSheet({
+        rtestateField: ".ms-rtestate-field { br { display: none; } > div { max-width: 100%; width: auto !important; height: unset !important; padding: 3px 5px; } }",
+        scopeStart: "@scope (#myLinksExpandoDetails) { :scope {",
+        myLinksExpandoDetails: "display: flex; cursor: pointer;",
+        myLinksExpandoDetailsOpen: "&[open] { border-right: 0; height: fit-content;",
+        myLinksExpandoDetailsOpenSummary: "summary { margin-left: 5px; } }",
+        myLinksExpandoSummary: "#myLinksExpandoSummary { order: 1; writing-mode: sideways-rl; padding-top: 100px; text-align: start; font-size: 12px; font-weight: 500; background: #70707070; min-height: 150px;",
+        myLinksExpandoDivs: "> div { order: 0; }",
+        myLinksLinks: "a { cursor: pointer; }",
+        scopeClosure: "} }",
+    });
+    !function shrinkMyLinks() {
+        let myLinksHome = mainBody.querySelector('[summary="My Links"]')?.closest('.ms-webpart-zone')
+        myLinksHome?.append( createExpandoContainer({ textContent: "My Links", id: "myLinksExpando", childList: Array.from(myLinksHome.querySelectorAll('.ms-fullWidth:has(a)')), }) )
     }();
-    !function setUserName() {
-        const userName = mainBody.querySelector('.ms-webpart-chrome:has(span[title="My DocBox - Document Processing Center library"]) table table tbody[groupstring]').getAttribute('groupstring').replaceAll('%3B%23', '')
-        caseWonksDataSet.updateInfo("data", "userName", userName)
+    !function shrinkHomePageMessage() {
+        const messageDiv = mainBody.querySelector('.ms-rtestate-field > div'); if (!messageDiv) { return };
+        messageDiv.style.display = "table-row"
+        Array.from(messageDiv.querySelectorAll('div > :is(strong, span, b)'), ele => {
+            let eleWithText = findDeepestElementWithText("​", ele)
+            if (!eleWithText) { return };
+            let nodeWithText = Array.from(eleWithText.childNodes).find(ele => ele.nodeName === "#text")
+            nodeWithText.nodeValue = nodeWithText.nodeValue.replace(/​/, "")
+        });
+    }();
+    !function removeHiddenDocBoxes() {
+        Array.from(mainBody.querySelectorAll('.ms-webpart-zone.ms-fullWidth .ms-webpart-cell-vertical-inline-table:has(.ms-rtestate-field):not(:has(strong, style, b, span))'), div => { div.style.display = "none" });
+    }();
+    !async function setUserName() {
+        let userName
+        Array.from(mainBody.querySelector('form').childNodes).filter(node => node.nodeName === "SCRIPT").forEach(script => {
+            if (userName) { return };
+            userName = script.textContent?.match(/(?:"URL": "\\u002fDocument Processing Center\\u002f|"DocBox": ")(\w+)",/)?.[1]
+            caseWonksDataSet.updateInfo("data", "userName", userName);
+        });
     }();
 };
 function Scan() {
     const scanEles = {
         newEles: {
             docBoxSelfButton: createNewEle('button', { type: "button", classList: "wonks wonks-button", textContent: "➔ " + caseWonksDataSet.data.userName, }),
-            docBoxSelfButtonStyle: createNewEle('style', { textContent: "@scope { br { display: none; } button { display: inline-block; margin-left: 5px; } }" }),
+            docBoxSelfButtonStyle: createNewEle('style', { textContent: "@scope { br { display: none; } button { display: inline-block; margin-left: 5px; vertical-align: bottom; } }" }),
         },
         existing: {
-            // docType: { ele: document.getElementById("ctl00_PlaceHolderMain_DocType_ctl00_TextField"), newVal: "FSE774 CCAP-Wkr Income Calc" },
-            docBox: { ele: document.getElementById("ctl00_PlaceHolderMain_DocBox_DropDownChoice"), },
-            fileToEFC: { ele: document.getElementById("ctl00_PlaceHolderMain_File_x0020_to_x0020_EFC_DropDownChoice"), newVal: "Yes" },
+            docType: { ele: document.getElementById("ctl00_PlaceHolderMain_DocType_ctl00_TextField"), value: "", newVal: "", },
+            docBox: { ele: document.getElementById("ctl00_PlaceHolderMain_DocBox_DropDownChoice"), name: "DocBox", },
+            fileToEFC: { ele: document.getElementById("ctl00_PlaceHolderMain_File_x0020_to_x0020_EFC_DropDownChoice"), name: "FileToEFC", newVal: "Yes" },
             // shortNote: { ele: document.getElementById("ctl00_PlaceHolderMain_Short_x0020_Note_x002F_Next_x0020_Step_ctl00_TextField"), },
-            priority: { ele: document.getElementById("ctl00_PlaceHolderMain_P_ctl00_BooleanField"), },
-            reviewed: { ele: document.getElementById("ctl00_PlaceHolderMain_Reviewed_DropDownChoice"), },
+            priority: { ele: document.getElementById("ctl00_PlaceHolderMain_P_ctl00_BooleanField"), name: "Priority", },
+            reviewed: { ele: document.getElementById("ctl00_PlaceHolderMain_Reviewed_DropDownChoice"), name: "Reviewed", },
         },
     };
     scanEles.existing.fileToEFC.ele.closest('table').append(createNewEle('style', { textContent: "@scope { tr div :is(label, input[type=radio]) { height: 26px; line-height: 26px; } }" }))
-    let radioConverts = [scanEles.existing.fileToEFC.ele, scanEles.existing.priority.ele, scanEles.existing.reviewed.ele].forEach(ele => { radioKilledTheOtherinputsStar(ele) });
+    let radioConverts = [scanEles.existing.fileToEFC, scanEles.existing.priority, scanEles.existing.reviewed].forEach(({ele, name} = {}) => { radioKilledTheOtherinputsStar(ele, name) });
     scanEles.existing.docBox.ele?.closest('tr').append( scanEles.newEles.docBoxSelfButtonStyle )
-    scanEles.newEles.docBoxSelfButton.addEventListener('click', () => { scanEles.existing.docBox.ele.value = caseWonksDataSet.data.userName })
+    scanEles.newEles.docBoxSelfButton?.addEventListener('click', () => { scanEles.existing.docBox.ele.value = caseWonksDataSet.data.userName })
     scanEles.existing.docBox.ele?.closest('td').append(scanEles.newEles.docBoxSelfButton)
-
-    //     !function updateFieldsForCCAP() {
-    //         triggerEventOnValueAssigned(scanEles.docBox.ele)?.addEventListener('valueassigned', () => checkAndUpdateFields) // doesn't trigger - might have event that prevents propagation? //
-    //      // triggerEventOnValueAssigned(scanEles.docBox.ele)?.addEventListener('valueassigned', ({ value: detail } = {}) => checkAndUpdateFields)
-    //         function checkAndUpdateFields() {
-    //             verbose('check and update fields')
-    //             if (scanEles.docType.ele.value === scanEles.docType.newVal) {
-    //                 if (caseWonksDataSet?.data.userName) { scanEles.docBox.ele.value = caseWonksDataSet.data.userName };
-    //                 scanEles.fileToEFC.ele.value = scanEles.fileToEFC.newVal
-    //                 scanEles.shortNote.ele.select()
-    //             };
-    //         };
+    !function iframeScanCSS() {
+        const radTitleCellCSS = addCSSStyleSheet({
+            titleCell: "body.Scan .nextChapterFieldsTable .nextChapterFieldsRow.radRow .titleCell { vertical-align: baseline !important; }",
+        });
+    }();
+    function clickPriorityYesIfActionItemNote() {
+            if (scanEles.existing.docType.ele.value === "Action Item Note") { doClick( mainBody.querySelector('#PriorityYes') ) };
+    };
+    !function autoPriorityForActionItemNotes() {
+        clickPriorityYesIfActionItemNote()
+        triggerEventOnValueAssigned(scanEles.existing.docType.ele)?.addEventListener('valueassigned', clickPriorityYesIfActionItemNote);
+    }();
+    // !function updateFieldsForCCAP() {
+    //     scanEles.existing.docBox.ele?.addEventListener('change', checkAndUpdateFields)
+    //     triggerEventOnValueAssigned(scanEles.existing.docBox.ele)?.addEventListener('valueassigned', checkAndUpdateFields) // doesn't trigger - might have event that prevents propagation? //
+    //     // triggerEventOnValueAssigned(scanEles.existing.docBox.ele)?.addEventListener('valueassigned', ({ value: detail } = {}) => checkAndUpdateFields)
     // }();
+    // function checkAndUpdateFields() {
+    //     verbose('check and update fields'); return;
+    //     if (scanEles.existing.docType.ele.value === scanEles.existing.docType.newVal) {
+    //         if (caseWonksDataSet?.data.userName) { scanEles.existing.docBox.ele.value = caseWonksDataSet.data.userName };
+    //         scanEles.existing.fileToEFC.ele.value = scanEles.existing.fileToEFC.newVal
+    //         scanEles.existing.shortNote.ele.select()
+    //     };
+    // };
 };
 function Subs() {
     !async function compareSubLists() {
@@ -1029,7 +1325,7 @@ function Subs() {
               compareTextarea = createNewEle('textarea', { id: "compareTextarea", value: previouslySubmittedList, placeholder: "1234567, 4567890, 7654321, ..." }),
               compareOkButton = createNewEle('button', { type: "button", textContent: "OK", classList: "wonks-button" }),
               compareCancelButton = createNewEle('button', { type: "button", textContent: "Cancel", classList: "wonks-button" }),
-              compareContainer = createNewEle('div', { style: "margin: 70px 0 0 25px; display: flex; flex-direction: column; gap: 10px;", classList: "hidden wonks" }),
+              compareContainer = createNewEle('div', { style: "margin: 70px 5px 0 25px; display: flex; flex-direction: column; gap: 10px;", classList: "hidden wonks" }),
               dupeCaseContainer = createNewEle('div', { textContent: "Duplicate List:" }), dupeCaseList = createNewEle('div', { style: "margin-left: 5px;"}),
               colorCoding = createNewEle('div', { textContent: "Color legend:"}),
               uniqueCases = createNewEle('div'), matchedCount = createNewEle('div'),
@@ -1038,66 +1334,74 @@ function Subs() {
 
         gbl.eles.navContainer.append( ...arrangeElements( [createNewEle('div'), [ compareOpenButton, compareResetButton ], ]) );
         gbl.eles.navContainer.append(hideButtonContainer);
+        addCSSStyleSheet({
+            compareDialog: "@scope (#compareDialog) { :scope { dialog[open] { display: flex; flex-direction: column; gap: 10px; } textarea { width: 600px; height: 400px; } } }",
+            matchSpecificity: "#DeltaPlaceHolderMain, .wonks {",
+            newerEntry: ".newerEntry {&,& * { color: light-dark(#339f33, #76f776) !important; }}",
+            compareMatch: ".compareMatch {&,& * { color: light-dark(#a36139, #ffa700) !important; }}",
+            duplicateMatch: ".duplicateMatch {&,& * { color: light-dark(#ee0000, #ff2626) !important; }} }",
+        });
         !function addElesToPage() {
-            mainBody.querySelector('#contentRow')?.append(
-                ...arrangeElements(
-                    [createNewEle('style', { textContent: "@scope (#compareDialog) { :scope { dialog[open] { display: flex; flex-direction: column; gap: 10px; } textarea { width: 600px; height: 400px; } } } #scriptWPQ1 table tbody tr { font-weight: 550 !important; } .newerEntry {&,& * { color: light-dark(#339f33, #76f776) !important; }} .compareMatch {&,& * { color: light-dark(#a36139, #ffa700) !important; }} .duplicateMatch {&,& * { color: light-dark(#ee0000, #ff2626) !important; }}" }),
-                     compareDialog,
-                     [createNewEle('div', { textContent: "Paste list of cases, comma separated." }),
-                      compareTextarea,
-                      createNewEle('div', { style: "display: flex; gap: 10px; justify-content: center; margin-top: 15px;" }),
-                      [compareOkButton,
-                       compareCancelButton
-                      ],
-                     ],
-                     compareContainer,
-                     [colorCoding,
-                      [createNewEle('div', { style: "margin-left: 5px; font-weight: 550;" }),
-                       [createNewEle('div', { classList: 'compareMatch', textContent: 'Case # Found' }),
-                        createNewEle('div', { classList: 'duplicateMatch', textContent: 'Duplicate Entry' }),
-                        createNewEle('div', { classList: 'newerEntry', textContent: 'Newer Entry' }),
-                        createNewEle('div', { textContent: 'Not matched' })
-                       ],
-                      ],
-                      dupeCaseContainer,
-                      [dupeCaseList,
-                      ],
-                      uniqueCases,
-                      matchedCount,
-                      compareMissingContainer,
-                      [compareMissingList,
-                      ],
-                      hideButtonContainer,
-                      [hideMatchedButton,
-                       hideUnmatchedButton,
-                       hideWarning
-                      ],
-                     ],
-                    ])
-            );
+            mainBody.querySelector('#contentBox')
+                ?.append(...arrangeElements([
+                createNewEle('style', { textContent: "   " }),
+                compareDialog,
+                [createNewEle('div', { textContent: "Paste list of cases, comma separated." }),
+                 compareTextarea,
+                 createNewEle('div', { style: "display: flex; gap: 10px; justify-content: center; margin-top: 15px;" }),
+                 [compareOkButton,
+                  compareCancelButton
+                 ],
+                ],
+                compareContainer,
+                [colorCoding,
+                 [createNewEle('div', { style: "margin-left: 5px; font-weight: 550;" }),
+                  [createNewEle('div', { classList: 'compareMatch', textContent: 'Case # Found' }),
+                   createNewEle('div', { classList: 'duplicateMatch', textContent: 'Duplicate Entry' }),
+                   createNewEle('div', { classList: 'newerEntry', textContent: 'Newer Entry' }),
+                   createNewEle('div', { textContent: 'Not matched' })
+                  ],
+                 ],
+                 dupeCaseContainer,
+                 [dupeCaseList,
+                 ],
+                 uniqueCases,
+                 matchedCount,
+                 compareMissingContainer,
+                 [compareMissingList,
+                 ],
+                 hideButtonContainer,
+                 [hideMatchedButton,
+                  hideUnmatchedButton,
+                  hideWarning
+                 ],
+                ],
+            ]) );
         }();
-        let today = Date.now()
         let tableAncestor = await tableLocator('#scriptWPQ1', mainBody)
         const editLinkText = () => tableAncestor.querySelector('#Hero-WPQ1 .ms-heroCommandLink[title="Edit this list using Quick Edit mode."], #Hero-WPQ1 .ms-heroCommandLink[title="Stop editing and save changes."]')?.textContent?.slice(0, 4).toUpperCase()
         let editMode = editLinkText()
-        let existingTableQuery = ['#spgridcontainer_WPQ1_leftpane_mainTable > tbody', 'table[summary] > tbody', ]
+        let existingTableQuery = ['#spgridcontainer_WPQ1_leftpane_mainTable > tbody', '.ms-listviewtable > tbody', ]
+        // let existingTableQuery = ['#spgridcontainer_WPQ1_leftpane_mainTable > tbody', 'table[summary] > tbody', ]
         let existingTable = await tableLocator(existingTableQuery, tableAncestor)
         !function subAssistCheck() {
             if (!gbl.refVars.wonksSubAssistLS) { return };
-            Array.from(existingTable.querySelectorAll('tbody tr'), ele => {
-                let subsCaseNum = ele.children[4].textContent
-                if (/[^ ]/.test(subsCaseNum)) { ele.classList.add(subsCaseNum) };
+            let alreadySubbedNum
+            Array.from(existingTable.querySelectorAll('tbody tr'), tr => { // locating case# on page, setting variable if found //
+                if (alreadySubbedNum) { return };
+                if (tr.children[4].textContent.trim() == gbl.refVars.wonksSubAssistLS.maxis) { alreadySubbedNum = gbl.refVars.wonksSubAssistLS.maxis; tr.classList.add(alreadySubbedNum) };
             });
-            let alreadySubbed = existingTable.getElementsByClassName(gbl.refVars.wonksSubAssistLS.maxis)?.[0]
-            if (alreadySubbed) {
+            if (alreadySubbedNum) {
+                let alreadySubbed = existingTable.getElementsByClassName(gbl.refVars.wonksSubAssistLS.maxis)?.[0]
                 alreadySubbed?.scrollIntoView({ block: "center" })
-                alreadySubbed.style.backgroundColor = "yellow"
                 localStorage.removeItem('CaseWonks.subAssist')
+                alreadySubbed.setAttribute('style', 'background-color: light-dark(#cde6f7, #344857);')
             } else {
                 mainBody.querySelector('#idHomePageNewItem')?.click()
             };
         }();
         const rowMap = new Map()
+
         monitorForTableDestruction(existingTable, existingTableQuery, tableAncestor, ifTableDestroyed)
         function ifTableDestroyed(newTable) {
             existingTable = newTable
@@ -1107,10 +1411,11 @@ function Subs() {
         };
         function setVarsBasedOnEditMode(tr) {
             switch(editMode) {
-                case "EDIT": return { caseIdNum: tr?.children[4]?.textContent?.trim(), entryDate: tr?.children[6]?.textContent?.trim() };
-                case "STOP": return { caseIdNum: tr?.children[3]?.textContent?.trim(), entryDate: tr?.children[5]?.textContent?.trim() };
+                case "EDIT": return { caseIdNum: tr?.children[4]?.textContent?.trim(), entryDate: tr?.children[6]?.textContent?.split(" ")[0].trim() };
+                case "STOP": return { caseIdNum: tr?.children[3]?.textContent?.trim(), entryDate: tr?.children[5]?.textContent?.split(" ")[0].trim() };
             };
         };
+
         async function checkForDuplicateSubs(followWithOkEvent) {
             dupeCaseList.replaceChildren()
             const caseListTrs = Array.from( existingTable?.querySelectorAll('tr:not(.ms-viewheadertr)') )
@@ -1130,15 +1435,15 @@ function Subs() {
             showElement(hideButtonContainer, true)
             if (followWithOkEvent) { okEvent() };
         };
-        function resetSubsTable() { Array.from( existingTable.querySelectorAll('tr:is(.duplicateMatch, .compareMatch, .newerEntry, .unmatched)'), ele => ele.classList.remove('duplicateMatch', 'compareMatch', 'newerEntry', 'unmatched') ); };
-        compareOpenButton.addEventListener('click', () => {
-            resetSubsTable()
+        function resetSubsTableClasses() { Array.from( existingTable.querySelectorAll('tr:is(.duplicateMatch, .compareMatch, .newerEntry, .unmatched)'), ele => ele.classList.remove('duplicateMatch', 'compareMatch', 'newerEntry', 'unmatched') ); };
+        compareOpenButton?.addEventListener('click', () => {
+            resetSubsTableClasses()
             compareDialog.showModal()
             checkForDuplicateSubs()
             showElement(compareResetButton, true)
         });
-        compareResetButton.addEventListener('click', () => {
-            resetSubsTable()
+        compareResetButton?.addEventListener('click', () => {
+            resetSubsTableClasses()
             compareMissingList.replaceChildren()
             dupeCaseList.replaceChildren();
             showElement(compareResetButton, false)
@@ -1147,15 +1452,15 @@ function Subs() {
             matchedCount.textContent = ""
             rowMap.clear()
         });
-        compareTextarea.addEventListener('keydown', keydownEvent => {
+        compareTextarea?.addEventListener('keydown', keydownEvent => {
             switch(keydownEvent.key) {
-                case "Enter": keydownEvent.preventDefault(); okEvent(); break;
-                case "Escape": keydownEvent.preventDefault(); cancelEvent(); break;
+                case "Enter": stopEvent(keydownEvent, "browser"); okEvent(); break;
+                case "Escape": stopEvent(keydownEvent, "browser"); cancelEvent(); break;
             };
         })
-        compareOkButton.addEventListener('click', okEvent);
-        compareCancelButton.addEventListener('click', cancelEvent );
-        hideButtonContainer.addEventListener('click', ({ target: clickedButton } = {}) => {
+        compareOkButton?.addEventListener('click', okEvent);
+        compareCancelButton?.addEventListener('click', cancelEvent );
+        hideButtonContainer?.addEventListener('click', ({ target: clickedButton } = {}) => {
             switch(clickedButton) {
                 case hideMatchedButton: { hideMatched(); return; }
                 case hideUnmatchedButton: { hideUnmatched(); return; }
@@ -1204,14 +1509,15 @@ function Subs() {
             compareMissingList.replaceChildren()
             compareMissingList.append(...missingCasesFromPasted.map(caseNum => createNewEle('div', { textContent: caseNum + "," }) ))
             matchedCount.textContent = "Match Count: " + (pastedCaseList.length - missingCasesFromPasted.length) + '/' + pastedCaseList.length
+            let todayUTC = dateFuncs.formatDate(dateFuncs.today, "utc")
             Array.from(existingTable.querySelectorAll('tr:not(.compareMatch, .duplicateMatch, .ms-viewheadertr)'), tr => {
-                let entryDate = Date.parse(setVarsBasedOnEditMode(tr).entryDate)
-                if ((today - entryDate) < 2592000000) { tr.classList.add('newerEntry') } // less than 30 days //
-                else { tr.classList.add('unmatched') }
+                let entryDate = setVarsBasedOnEditMode(tr).entryDate
+                if (dateFuncs.dateDiffInDays(entryDate, todayUTC, "abs") < 30) { tr.classList.add('newerEntry') }
+                else { tr.classList.add('unmatched') };
             });
         };
         function cancelEvent() {
-            Array.from(existingTable.querySelectorAll('tr:not(.compareMatch, .duplicateMatch, .ms-viewheadertr)'), ele => ele.classList.add('unmatched') );
+            Array.from(existingTable.querySelectorAll('tr:not(.compareMatch, .duplicateMatch, .ms-viewheadertr, .newerEntry)'), ele => ele.classList.add('unmatched') );
             updateMatchedStyles(false)
             compareDialog.close();
         };
@@ -1219,12 +1525,6 @@ function Subs() {
 };
 // \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\ PAGE_SPECIFIC SECTION END /////////////////////////////////////////////////////////////////////////////////////////////
 // 〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓
-
-// Merge for Mailing (adding to output): (Probably after settings are added. Could add a select with Team name options.)
-// 	#ribbon > mergeForMailing.click() => observe for window (form[action="/_layouts/15/NCT.Document.Merge/MergeDoumentsPreview.aspx?IsDlg=1"])
-// 		Add buttons with stock text to be entered in textarea#InstructionstoClient, such as:
-// 			The Referral to Support and Collections form is required to be completed for CCAP eligibility.
-// 			The Client Statement of Good Cause form is only required if you wish to make a good cause claim for not cooperating with child support for reasons listed on the form.
 
 // 〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓
 // ////////////////////////////////////////////////////////////////////////////// TABLE_FUNCTIONS SECTION START \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
@@ -1250,25 +1550,34 @@ function foldableCodeStorageArea() {
 // })();
 
 };
-const copySymbol = () => createNewEle('span', { textContent: ' ❐', style: 'padding-left: 2px; cursor: pointer;', onclick: function(clickEvent) { clickEvent.preventDefault(); snackBar(clickEvent.target.previousElementSibling?.textContent, "Copied!", true); clickEvent.target.style.filter = 'invert(1)'; setTimeout(() => { clickEvent.target.style.filter = "unset"; }, 2000); }, })
+const copySymbol = () => createNewEle('span', {
+    textContent: gbl.icons.copySymbol, style: 'padding-left: 5px; cursor: pointer;',
+    onclick: function(clickEvent) {
+        stopEvent(clickEvent, "all");
+        snackBar(clickEvent.target.previousElementSibling?.textContent, "Copied!", true);
+        clickEvent.target.style.filter = 'invert(1)'; setTimeout(() => { clickEvent.target.style.filter = "unset"; }, 2000);
+        let targetRow = clickEvent.target.closest('tr')
+        if (!targetRow.className.includes("associatedDocs")) { targetRow.click() };
+    },
+});
 async function mainTableVariables(tr) {
-    let checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, birthDate, reviewed, intCase, mnsureId
+    let checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, birthDate, reviewed, intCase, mnsureId
     switch(editionCode) {
         case "fse":
             switch(page.alias) {
-                case "Home": [ checkbox,,, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
+                case "HomePage": [ checkbox,,, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
                 case "CaseFile": [,,, title, name, uselessMenu, firstName, lastName, shortNote,, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
                 case "Pending":
                 case "WorkingDocs":
-                case "AllItems": [ checkbox,,, reviewed, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, taxonomy, createdDate, createdBy ] = tr.children; break;
-                case "DocBox": [ checkbox,,, reviewed, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
-                case "eSign": [ checkbox,,, title, name, uselessMenu, firstName, lastName,, shortNote, docBoxCaseNum, taxonomy,,, modifiedDate, modifiedBy ] = tr.children; break;
-                case "AllDpcDocs": [ checkbox,,,, title, name, uselessMenu, firstName, lastName,, shortNote, docBoxCaseNum ] = tr.children; break;
-                case "DocDisc": [ checkbox,, title, name,, firstName, lastName, docBox, shortNote, docBoxCaseNum,,, birthDate, taxonomy, createdDate, receivedDate ] = tr.children; break;
-                case "Appeals": [ checkbox,, title, name,, firstName, lastName, shortNote, docBoxCaseNum,, createdDate ] = tr.children; break;
-                case "Trash": [ checkbox,, title, name,, firstName, lastName, shortNote, docBoxCaseNum, createdDate, modifiedDate, modifiedBy ] = tr.children; break;
+                case "AllItems": [ checkbox,,, reviewed, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, taxonomy, createdDate, createdBy ] = tr.children; break;
+                case "DocBox": [ checkbox,,, reviewed, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
+                case "eSign": [ checkbox,,, title, name, uselessMenu, firstName, lastName,, shortNote, docBoxOrCaseNum, taxonomy,,, modifiedDate, modifiedBy ] = tr.children; break;
+                case "AllDpcDocs": [ checkbox,,,, title, name, uselessMenu, firstName, lastName,, shortNote, docBoxOrCaseNum ] = tr.children; break;
+                case "DocDisc": [ checkbox,, title, name,, firstName, lastName, docBox, shortNote, docBoxOrCaseNum,,, birthDate, taxonomy, createdDate, receivedDate ] = tr.children; break;
+                case "Appeals": [ checkbox,, title, name,, firstName, lastName, shortNote, docBoxOrCaseNum,, createdDate ] = tr.children; break;
+                case "Trash": [ checkbox,, title, name,, firstName, lastName, shortNote, docBoxOrCaseNum, createdDate, modifiedDate, modifiedBy ] = tr.children; break;
                 case "RecentEFC":
-                case "AllEFCNinetyDays": [ checkbox,, title, name,, firstName, lastName, shortNote, docBoxCaseNum, taxonomy, createdDate, receivedDate, createdBy, modifiedDate, modifiedBy ] = tr.children; break;
+                case "AllEFCNinetyDays": [ checkbox,, title, name,, firstName, lastName, shortNote, docBoxOrCaseNum, taxonomy, createdDate, receivedDate, createdBy, modifiedDate, modifiedBy ] = tr.children; break;
                 case "Subs":
                     switch(mainBody.querySelector('#scriptWPQ1 #Hero-WPQ1 .ms-heroCommandLink[title="Edit this list using Quick Edit mode."], #Hero-WPQ1 .ms-heroCommandLink[title="Stop editing and save changes."]')?.textContent?.toUpperCase()) {
                         case "EDIT": [,,,,,, createdDate, modifiedDate, modifiedBy ] = tr.children; break;
@@ -1278,19 +1587,19 @@ async function mainTableVariables(tr) {
             }; break;
         case "mse":
             switch(page.alias) {
-                case "Home": [ checkbox,,, title, name, uselessMenu, firstName, lastName, shortNote, intCase, mnsureId, docBoxCaseNum, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
+                case "HomePage": [ checkbox,,, title, name, uselessMenu, firstName, lastName, shortNote, intCase, mnsureId, docBoxOrCaseNum, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
                 case "CaseFile": [,,, title, name, uselessMenu, firstName, lastName, shortNote,,,, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
                 case "Author":
                 case "DocBox": [ checkbox,,, reviewed, title, name, uselessMenu, firstName, lastName, shortNote, intCase, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
                 case "WorkingDocs": [ checkbox,,, reviewed, title, name, uselessMenu, firstName, lastName, shortNote, intCase, taxonomy, createdDate, createdBy ] = tr.children; break;
                 case "AllItems": [ checkbox,,, reviewed, title, name, uselessMenu, firstName, lastName, shortNote, intCase, taxonomy, createdDate, createdBy, receivedDate ] = tr.children; break;
                 case "eSign": [ checkbox,,, title, name, uselessMenu, firstName, lastName,, shortNote, intCase, taxonomy,,, modifiedDate, modifiedBy ] = tr.children; break;
-                case "DocDisc": [ checkbox,, title, name,, firstName, lastName, docBox, shortNote, intCase, docBoxCaseNum,, taxonomy, createdDate, receivedDate ] = tr.children; break;
-                case "DocDiscDPC": [ checkbox,, title, name,, firstName, lastName, docBox, shortNote, intCase, docBoxCaseNum, taxonomy, createdDate ] = tr.children; break;
+                case "DocDisc": [ checkbox,, title, name,, firstName, lastName, docBox, shortNote, intCase, docBoxOrCaseNum,, taxonomy, createdDate, receivedDate ] = tr.children; break;
+                case "DocDiscDPC": [ checkbox,, title, name,, firstName, lastName, docBox, shortNote, intCase, docBoxOrCaseNum, taxonomy, createdDate ] = tr.children; break;
                 case "ViewbyDocSet": [ checkbox,,, title, name, uselessMenu, firstName, lastName, shortNote, intCase, taxonomy, createdDate, receivedDate, createdBy ] = tr.children; break;
                 case "PendingStatus": [ checkbox,,, title, name, uselessMenu, firstName, lastName, shortNote, intCase, taxonomy, createdDate, createdBy, receivedDate ] = tr.children; break;
                 case "RecentEFC":
-                case "AllEFCNinetyDays": [ checkbox,, title, name,, firstName, lastName, shortNote, intCase, mnsureId, docBoxCaseNum, taxonomy, createdDate, receivedDate, createdBy, modifiedDate, modifiedBy ] = tr.children; break;
+                case "AllEFCNinetyDays": [ checkbox,, title, name,, firstName, lastName, shortNote, intCase, mnsureId, docBoxOrCaseNum, taxonomy, createdDate, receivedDate, createdBy, modifiedDate, modifiedBy ] = tr.children; break;
                 default: break;
             }; break;
         case "cse":
@@ -1298,10 +1607,10 @@ async function mainTableVariables(tr) {
         case "sse":
             break;
     };
-    return { checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, birthDate, reviewed, intCase, mnsureId };
+    return { checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, birthDate, reviewed, intCase, mnsureId };
 };
 async function secondaryTableVariables(tr) {
-    let checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, intCase, mnsureId
+    let checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, intCase, mnsureId
     switch(editionCode) {
         case "fse":
             [ ,, title, name, uselessMenu, firstName, lastName, shortNote,, createdDate, receivedDate, modifiedDate ] = tr.children
@@ -1314,178 +1623,220 @@ async function secondaryTableVariables(tr) {
         case "sse":
             break;
     };
-    return { checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, intCase, mnsureId };
+    return { checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, intCase, mnsureId };
 };
 async function modifyDocumentTables(tableBody) {
-    gbl.refVars.currentTbody = await waitForTableCells(tableBody)
-    if ( modifiedTables.includes(gbl.refVars.currentTbody) ) { return };
-    modifyTableHeaders(gbl.refVars.currentTbody)
-    modifiedTables.push(gbl.refVars.currentTbody)
-    let sortedByCaseNum = gbl.refVars.currentTbody?.closest('table')?.querySelector('.ms-headerSortTitleLink:has(+span:not([style="display: none;"]))')?.textContent === "MAXIS" ?? false
-    const tableBodyTrs = Array.from(gbl.refVars.currentTbody.querySelectorAll('tr'), tr => { // for await? // Array.fromAsync? //
+    let currentTbody = await waitForTableCells(tableBody)
+    if (!currentTbody || modifiedTables.includes(currentTbody) ) { return };
+    let tbodyTable = currentTbody.closest('table')
+    if (!tbodyTable.className.includes('ms-listviewtable')) { verbose("table not .ms-listviewtable, primary", currentTbody); };
+    if (["AllItems", "DocBox", "eSign", ].includes(page.alias)) { countTotalDocsOnPage() };
+    modifiedTables.push(currentTbody)
+    let legendOfTable = mythsAndTheirLegends.get(tbodyTable)
+    // let legendOfTable = tableLegends.get(tbodyTable)
+    if (!legendOfTable) {
+        legendOfTable = theLegendBegins.theadMap(tbodyTable?.querySelector('.ms-listviewtable .ms-viewheadertr'))
+        mythsAndTheirLegends.set(tbodyTable, { mythicTale: legendOfTable })
+    };
+    verbose(mythsAndTheirLegends)
+    // legendOfTable.modified = "gone done them thar modifercayshuns"
+    let sortedByCaseNum = tbodyTable?.querySelector('.ms-headerSortTitleLink:has(+span:not([style="display: none;"]))')?.textContent === "MAXIS" ?? false
+    const tableBodyTrs = Array.from(currentTbody.querySelectorAll('tr'), tr => { // for await? // Array.fromAsync? //
         !async function fetchVarsThenDoModifications() {
-            if (tr.querySelector('th')) { return }; // because some table headers are in the table body //
-            mainTableVariables(tr).then( ({ checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, birthDate, intCase, mnsureId } = {}) => {
-                if (["DocDisc"].includes(page.alias)) { addClassToNotificationRows(name, tr); addClassToDeletedRows(docBox, tr) };
-                if (sortedByCaseNum) { gbl.refVars.lastCaseNum = groupByCaseNumIfSorted(gbl.refVars.currentTbody, gbl.refVars.lastCaseNum, docBoxCaseNum, tr) };
-                doModifications({ currentTbody: gbl.refVars.currentTbody, checkbox, title, name, firstName, lastName, shortNote, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, birthDate, docBoxCaseNum, intCase, mnsureId })
+            if (tr.querySelector('th')) { verbose("table header in tbody, primary", tr); return }; // because some table headers are in the table body // subscriptions (edit) //
+            // if (tr.querySelector('th')) { return }; // because some table headers are in the table body //
+            mainTableVariables(tr).then( ({ checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, birthDate, intCase, mnsureId } = {}) => {
+                if (["DocDisc"].includes(page.alias)) { addClassToDeletedRows(docBox, tr); addClassToNotificationRows(name, tr); };
+                if (sortedByCaseNum) { gbl.refVars.lastCaseNum = groupByCaseNumIfSorted(gbl.refVars.lastCaseNum, docBoxOrCaseNum, tr) };
+                doModifications({ currentTbody: currentTbody, checkbox, title, name, firstName, lastName, shortNote, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, birthDate, docBoxOrCaseNum, intCase, mnsureId })
             });
         }();
     });
-    if (page.alias !== "Subs") { // subs has their own call //
-        monitorForTableDestruction(tableBody, 'tbody', gbl.refVars.primaryTableLoc).catch(err => { console.log("monitor error"); console.log(err) })
-    };
+    if ("Subs" !== page.alias) { monitorForTableDestruction(currentTbody, 'tbody', gbl.refVars.primaryTableLoc) }; // subs has their own call //
+    if ("DocDisc" === page.alias && !gbl.eles.hideDeletedSlider?.container) { DocDiscNotifications() };
 };
 async function modifyDocumentTablesSecondary(tableBody) {
+    let currentTbody = await waitForTableCells(tableBody)
     gbl.refVars.currentTbody = await waitForTableCells(tableBody)
-    if ( modifiedTables.includes(gbl.refVars.currentTbody) ) { return };
-    const tableBodyTrs = Array.from(gbl.refVars.currentTbody.querySelectorAll('tr'), tr => {
+    if (!currentTbody || modifiedTables.includes(currentTbody) ) { return };
+    if (!currentTbody.closest('table').className.includes('ms-listviewtable')) { verbose("table not .ms-listviewtable, secondary", currentTbody); };
+    const tableBodyTrs = Array.from(currentTbody.querySelectorAll('tr'), tr => {
         !async function fetchVarsThenDoModifications() {
-            if (tr.querySelector('th')) { return };
-            secondaryTableVariables(tr).then(({ checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, intCase, mnsureId } = {}) => {
-                doModifications({ currentTbody: gbl.refVars.currentTbody, title, name, shortNote, createdDate, receivedDate, modifiedDate })
+            if (tr.querySelector('th')) { verbose("th in tbody, secondary", tr); return }; // because some table headers are in the table body //
+            secondaryTableVariables(tr).then(({ checkbox, title, name, uselessMenu, firstName, lastName, shortNote, docBoxOrCaseNum, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, intCase, mnsureId } = {}) => {
+                doModifications({ currentTbody, title, name, shortNote, createdDate, receivedDate, modifiedDate })
             });
         }();
     });
-    modifyTableHeaders(gbl.refVars.currentTbody)
-    modifiedTables.push(gbl.refVars.currentTbody)
+    modifiedTables.push(currentTbody)
 };
-function modifyTableHeaders(tableBody) { Array.from(tableBody.closest('table').querySelectorAll('th > div > a'), aEle => { aEle.textContent = theadSwaps.get(aEle.textContent) ?? aEle.textContent }) };
-function addClassToNotificationRows(name, tr) {
-    if (!name || name?.textContent?.indexOf("Notif") !== 0) { return };
-    tr.classList.add('hideNotifications')
-};
+
+
 function addClassToDeletedRows(docBox, tr) {
     if (!docBox || docBox?.textContent?.indexOf("DeletedDPC") !== 0) { return };
     tr.classList.add('hideDeleted')
 };
-function groupByCaseNumIfSorted(tableBody, lastCaseNum, docBoxCaseNum, tr) {
-    if (!docBoxCaseNum) { return lastCaseNum };
+function addClassToNotificationRows(name, tr) {
+    if (tr.className.includes("hideDeleted") || !tr.querySelector('[src="/_layouts/15/images/DOCLINK.GIF"]')) { return };
+    tr.classList.add('hideNotifications')
+};
+function groupByCaseNumIfSorted(lastCaseNum, docBoxOrCaseNumTd, tr) {
+    if (!docBoxOrCaseNumTd) { return lastCaseNum };
     switch(lastCaseNum) {
-        case "": { lastCaseNum = docBoxCaseNum?.textContent; break; }
-        case docBoxCaseNum?.textContent: { break; }
-        default: { tr.classList.add('tdBorderTop'); lastCaseNum = docBoxCaseNum?.textContent; break; }
+        case "": { lastCaseNum = docBoxOrCaseNumTd?.textContent; break; }
+        case docBoxOrCaseNumTd?.textContent: { break; }
+        default: { tr.classList.add('tdBorderTop'); lastCaseNum = docBoxOrCaseNumTd?.textContent; break; }
     };
     return lastCaseNum
 };
-
 // \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\ TABLE_FUNCTIONS SECTION END /////////////////////////////////////////////////////////////////////////////////////////////
 // 〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓
 
 // 〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓
 // //////////////////////////////////////////////////////////////////////////////////// MODIFICATIONS START \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
-
-function doModifications({ currentTbody, checkbox, title, name, firstName, lastName, shortNote, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, birthDate, docBoxCaseNum, intCase, mnsureId, }={}) {
+function doModifications({ currentTbody, checkbox, title, name, firstName, lastName, shortNote, docBox, createdDate, createdBy, receivedDate, taxonomy, modifiedDate, modifiedBy, reviewed, birthDate, docBoxOrCaseNum, intCase, mnsureId, }={}) {
     modifyReviewed(reviewed)
-    modifyTitles(title, shortNote)
+    modifyDocType(title, shortNote)
     modifyShortNote(shortNote)
-    modifyName(name)
+    modifyLink(name)
     switch(editionCode) {
-        case "fse": { modifyCaseNum(currentTbody, docBoxCaseNum, checkbox, docBox); break; }
-        case "mse": { modifyCaseNum(currentTbody, intCase, checkbox, docBox); break; }
+        case "fse": { modifyCaseNum(currentTbody, docBoxOrCaseNum); break; }
+        case "mse": { modifyCaseNum(currentTbody, intCase); break; }
         default: break;
     };
     modifyTaxonomy(taxonomy)
     let dateModifications = [createdDate, modifiedDate, receivedDate, birthDate].forEach(modifyDate);
-    let nameModifications = [createdBy, modifiedBy].forEach(modifyCreatedModifiedBy)
+    let systemNameModifications = [createdBy, modifiedBy].forEach(modifyCreatedModifiedBy)
+    let clientNameModifications = [firstName, lastName].forEach(modifyClientName)
+};
+
+function modifyClientName(clientName) {
+    if (!clientName || clientName.childElementCount) { return };
+    clientName.textContent = nameFuncs.toTitleCase(clientName.textContent)
 };
 function modifyReviewed(reviewed) {
     if (!reviewed || !reviewed?.textContent) { return };
     reviewed.textContent = reviewed.textContent === "Yes" ? "✓" : "" // ✓ ✕ ☐ ☒ ☑
 };
-function modifyTitles(title, shortNote) {
-    if (!title || !title?.textContent) { return };
-    let originalTdText = title.textContent
-    let newTdText = title.textContent
-    function modifyBadTitle() {
-        if (title.textContent?.includes('BULK SCAN') && shortNote.textContent?.includes('IM ')) {
-            let bulkNoteTitle = shortNote.textContent.replace(/ (-|incl) DHH?S ?[0-9]{4}[A-Z]?/, "")
-            replaceChildrenSpan(title, { title: originalTdText, textContent: bulkNoteTitle })
-            replaceChildrenSpan(shortNote, { title: shortNote.textContent, textContent: "bulk" })
-            return 1
-        } else if (title.textContent?.includes('MNB00') && title.textContent?.includes('Application')) {
-            let { appType, remainingShortNote } = determineAppType(shortNote.textContent)
-            replaceChildrenSpan(title, { title: originalTdText, textContent: appType })
-            replaceChildrenSpan(shortNote, { title: shortNote.textContent, textContent: remainingShortNote })
-            return 1
-        } else if (!shortNote?.textContent?.length) { return 0 };
-    };
-    if (modifyBadTitle()) { return };
+function modifyDocType(docType, shortNote) {
+    if (!docType) { return };
+    if (!docType?.textContent) { docType.textContent = "(blank doctype)"; return; }
+    let originalTdText = docType.textContent
+    let newTdText = docType.textContent
+    if (modifyBadDocType(docType, shortNote)) { return };
     let matches = [...newTdText.matchAll(docTypeRegExp)].map(match => [ match[0], Object.entries(match.groups).filter(([key, val] = []) => val)?.[0]?.[0] ]);
     matches.forEach(([ patternMatch, group ] = []) => {
         let [ regExPattern, regExReplacement ] = docTypeSwaps[group]
         let regEx = docTypeSwaps[group][2]; if (!regEx) { regEx = new RegExp(regExPattern); docTypeSwaps[group].push(regEx) };
         newTdText = newTdText.replace(regEx, regExReplacement)
     });
-    replaceChildrenSpan(title, { title: originalTdText, textContent: newTdText })
-    function determineAppType(shortNoteText) {
-        let mnbNumbIdx = title.textContent.indexOf('MNB00'), mnbNumb = title.textContent.slice(mnbNumbIdx, mnbNumbIdx+6);
-        if (shortNoteText?.includes("CCAP")) { return { appType: "CCAP App. (" + mnbNumb + ")", remainingShortNote: "CCAP " + shortNoteText.replace(/[A-Z0-9_]+_(?:CAF|CCAP)_?/, '') } }
-        else if (shortNoteText?.includes("CAF")) { return { appType: "CAF (" + mnbNumb + ")", remainingShortNote: "CAF " + shortNoteText.replace(/[A-Z0-9_]+_(?:CAF|CCAP)_?/, '') } }
-        else { return { appType: "??? (" + mnbNumb + ")", remainingShortNote: shortNoteText } };
-    };
+    replaceChildrenWithSpan(docType, { title: docType.textContent, textContent: newTdText })
+};
+function modifyBadDocType(docType, shortNote) {
+    if (docType.textContent?.includes('BULK SCAN') && shortNote.textContent?.includes('IM ')) {
+        let bulkNotedocType = shortNote.textContent.replace(/ (-|incl) DHH?S ?[0-9]{4}\\w?/, "")
+        replaceChildrenWithSpan(docType, { title: docType.textContent, textContent: bulkNotedocType })
+        replaceChildrenWithSpan(shortNote, { title: shortNote.textContent, textContent: "bulk" })
+        return 1
+    } else if (docType.textContent?.includes('MNB00') && docType.textContent?.includes('Application')) {
+        let { appType, remainingShortNote } = determineAppType(shortNote.textContent, docType.textContent)
+        replaceChildrenWithSpan(docType, { title: docType.textContent, textContent: appType })
+        replaceChildrenWithSpan(shortNote, { title: shortNote.textContent, textContent: remainingShortNote })
+        return 1
+    } else if (!shortNote?.textContent?.length) { return 0 };
+};
+function determineAppType(shortNoteText, titleText) {
+    let mnbNumbIdx = titleText.indexOf('MNB00'), mnbNumb = titleText.slice(mnbNumbIdx, mnbNumbIdx+6);
+    if (shortNoteText?.includes("CCAP")) { return { appType: "CCAP App. (" + mnbNumb + ")", remainingShortNote: "CCAP " + shortNoteText.replace(/[A-Z0-9_]+_(?:CAF|CCAP)_?/, '') } }
+    else if (shortNoteText?.includes("CAF")) { return { appType: "CAF (" + mnbNumb + ")", remainingShortNote: "CAF " + shortNoteText.replace(/[A-Z0-9_]+_(?:CAF|CCAP)_?/, '') } }
+    else { return { appType: "??? (" + mnbNumb + ")", remainingShortNote: shortNoteText } };
 };
 function modifyShortNote(shortNote) {
     if (!shortNote || !shortNote?.textContent || shortNote?.textContent === "bulk") { return };
-    shortNote.classList.add('shortNote')
     let originalTdText = shortNote.textContent
-    let newTdText = shortNote.textContent.replace(/\s{3,}/g, '  ') // replace 3+ spaces with 2 //
+    let newTdText = shortNote.textContent.replace(/\s{3,}/g, ' ') // replace 3+ spaces with em-space //
     let matches = [...newTdText.matchAll(shortNoteRegExp)].map(match => [ match[0], Object.entries(match.groups).filter(([key, val] = []) => val)?.[0]?.[0] ])
-    matches.forEach(([ patternMatch, group ] = []) => {
-        let [ regExPattern, regExReplacement ] = shortNoteSwaps[group]
-        let regEx = shortNoteSwaps[group][2]; if (!regEx) { regEx = new RegExp(regExPattern); shortNoteSwaps[group].push(regEx) };
-        newTdText = newTdText.replace(new RegExp(regExPattern), regExReplacement)
+    let matchesEles = matches.map(([ patternMatch, group ] = []) => {
+        let [ regExPattern, regExReplacement, miniName, regEx=undefined ] = shortNoteSwaps[group]
+        if (!regEx) { regEx = new RegExp(regExPattern); shortNoteSwaps[group].push(regEx) }; // building regex as needed //
+        newTdText = newTdText.replace(regEx, "").trim()
+        if (!miniName) { return };
+        let miniNote = createNewEle('span', { textContent: miniName, title: patternMatch.replace(regEx, regExReplacement), classList: "splitNotes wonks" }, { altText: patternMatch })
+        return miniNote;
+    }).filter(e=>e);
+    shortNote?.addEventListener('click', clickEvent => {
+        let miniNote = clickEvent.target
+        if (!miniNote.hasAttribute('data-alt-text')) { return };
+        stopEvent(clickEvent, "bubble")
+        let miniNoteText = miniNote.textContent, miniNoteData = miniNote.dataset.altText
+        miniNote.textContent = miniNoteData; miniNote.dataset.altText = miniNoteText
     });
-    newTdText = newTdText.replace(/(?<=[a-z])\.(?=[A-Z])(?![A-Za-z.]+\@)/g, ". ")
-    replaceChildrenSpan(shortNote, { title: originalTdText, textContent: newTdText })
+    shortNote?.addEventListener('contextmenu', contextmenuEvent => { if (contextmenuEvent.target.hasAttribute('data-alt-text')) { stopEvent(contextmenuEvent, "browser", "bubble"); snackBar(contextmenuEvent.target.textContent, "Copied") }; });
+    if (newTdText.length) { matchesEles.unshift( createNewEle('span', { textContent: newTdText, classList: "workerNote" }) )};
+    shortNote.replaceChildren(...matchesEles)
+    shortNote.classList.add('shortNote')
 };
-function modifyName(name) { // name = file link //
-    if (!name || !name?.textContent) { return };
-    let nameA = name.querySelector('a')
-    let nameNewText = nameA?.textContent?.match(/^([A-Z]{1,3}[0-9]{3,4}[A-Z]? [A-Za-z0-9- ]+|Portal\d00 General [A-Z][a-z]|RG3F01\d IM MNS R3 39)__(?<filenum>[0-9]{4,})_[0-9-]+/)?.groups?.filenum
-    nameA.textContent = "(view_" + (nameNewText ?? "item") + ")"
-    if ( nameA.href.indexOf("Notification%20-%20Actio__") > -1 || ["txt", "jpg"].includes(nameA.href.slice(-3)) ) { nameA.target = "_blank" }; // Action Item Notes - load in new tab. // or jpg image //
-    // nameA.addEventListener('click', clickEvent => {}) // can't get click event to properly trigger the ribbon on CaseFile //
-};
-function modifyCaseNum(currentTbody, tdCaseNum, tdCheckbox, tdDocBox) {
-    if (!tdCaseNum) { return };
-    let tdTableRow = tdCaseNum.closest('tr')
-    let highlightClass = tdCaseNum.textContent ? tdCaseNum.textContent.replace(" ", "") : "noHighlight"
-    let validCaseNum = testCaseNumValidity(highlightClass)
-    if ("DocDisc".includes(page.alias) && window.location.search.indexOf(edition.docDiscSearch) > -1) { // if on DocDisc doing a search by case # // removes spaces as highlight will be grouped by docbox, which can have spaces //
-        let caseNumLink = tdCaseNum.querySelector('a')
-        caseNumLink && Object.assign(caseNumLink, { href: openLinkFormatter("CaseFile", validCaseNum), target: "_blank" })
-        highlightClass = tdDocBox.textContent ? tdDocBox.textContent.replace(" ", "") : "noHighlight"
-        tdTableRow.classList.add(highlightClass)
-        highlightEvent({ currentTbody, highlightClass, tdTableRow, tdCheckbox })
-        return;
+function modifyLink(link) {
+    if (!link || !link?.textContent) { return };
+    let linkA = link.querySelector('a'), tdTableRow = link.closest('tr')
+    linkA?.addEventListener('click', clickEvent => { // CaseFile refuses to activate ribbon on programmatic click // tried multiple solutions //
+        if (!tdTableRow.className.match(/s4-itm-selected|associatedDocs/) && !["CaseFile"].includes(page.alias)) { doClick(tdTableRow) };
+    });
+    if (linkA.href.indexOf("Notification%20-%20Actio__") > -1 || ["txt", "jpg", "jpeg"].includes(linkA.href.slice(-5).split('.')[1] )) {
+        return modifyLinkOpenInNewTab(link, linkA)
     };
+    modifyLinkTextAndAddContextmenuEvent(linkA);
+};
+function modifyLinkOpenInNewTab(link, linkA) { // Action Item Notes, txt, or jpg //
+    link.replaceChildren( createNewEle('a', { href: linkA.href, textContent: "(view_item)", classList: "ms-listlink ms-vb", target: "_blank" }) );
+};
+function modifyLinkTextAndAddContextmenuEvent(linkA) {
+    let linkNewText = linkA?.textContent?.match(/^([A-Z]{1,3}[0-9]{3,4}[A-Z]?-? [A-Za-z0-9- ]+|NCTFP0\d [A-Za-z0-9- ]+|Portal\d00 General [A-Z][a-z]|RG3F01\d IM MNS R3 39|MAIL001 Mail Cover L|Merge For Mailing D|\d+ HC jobs)__(?<filenum>[0-9]{4,})_[0-9-]+/i)?.groups?.filenum
+    linkA.textContent = "(" + (linkNewText ?? "view_item") + ")"
+    linkA?.addEventListener('contextmenu', contextmenuEvent => {
+        stopEvent(contextmenuEvent, "all")
+        let psPdfPreview = document.querySelector('body > div[style^="position: fixed; bottom: 20px; right: 20px;"]')
+        if (!psPdfPreview) { return };
+        psPdfPreview.click()
+    });
+};
+function modifyCaseNum(currentTbody, caseNumTd) {
+    if (!caseNumTd) { return };
+    let tdTableRow = caseNumTd.closest('tr')
+    let caseNumStr = caseNumTd.textContent.trim()
+    let highlightClass = caseNumStr ? caseNumStr.replace(" ", "") : "noHighlight"
+    let validCaseNum = testCaseNumValidity(highlightClass)
+    const docDiscSpecificCase = "DocDisc".includes(page.alias) && ["?InCase", "?MAXIS"].includes(window.location.search?.split("=")?.[0])
     let newLinkTd = createNewEle('td', { role: "gridcell", classList: "ms-cellstyle ms-vb2 ms-noWrap" })
-    tdCaseNum.replaceWith(newLinkTd)
+    caseNumTd.replaceWith(newLinkTd)
     if (!validCaseNum) { // invalid case number -> don't make into a link //
         if (highlightClass && highlightClass !== "noHighlight") { verbWarn("modifyCaseNum: !validCaseNum", highlightClass) };
-        newLinkTd.append( createNewEle('span', { textContent: tdCaseNum.textContent, style: "color: red !important;" }) )
-        highlightEvent({ currentTbody, highlightClass: "noHighlight", tdTableRow, tdCheckbox })
+        newLinkTd.append( createNewEle('span', { textContent: caseNumTd.textContent, style: "color: red !important;" }) )
         return;
     };
     let newLinkA = createNewEle('a', { textContent: highlightClass, style: "cursor: pointer;" })
     newLinkTd.append(newLinkA, copySymbol())
     tdTableRow.classList.add(highlightClass)
-    highlightEvent({ currentTbody, highlightClass, tdTableRow, tdCheckbox })
     newLinkA?.addEventListener('click', clickEvent => { clickAndCopy(clickEvent); window.open(openLinkFormatter("CaseFile", validCaseNum), "_self") });
     newLinkA?.addEventListener('contextmenu', contextmenuEvent => {
-        contextmenuEvent.preventDefault(); contextmenuEvent.stopPropagation(); contextmenuEvent.stopImmediatePropagation();
-        clickAndCopy(contextmenuEvent); window.open(openLinkFormatter("CaseFile", validCaseNum), "_blank")
+        stopEvent(contextmenuEvent, "all")
+        window.open(openLinkFormatter("CaseFile", validCaseNum), "_blank")
+        clickAndCopy(contextmenuEvent);
     });
+    if ("DocDisc".includes(page.alias)) { return };
+    highlightEvent({ highlightClass, tdTableRow })
     function clickAndCopy(event) {
-        copy(tdCaseNum.textContent)
-        tdTableRow.click()
+        copy(caseNumTd.textContent)
+        if (!tdTableRow.className.includes('associatedDocs')) { doClick(tdTableRow) };
     };
 };
 function modifyTaxonomy(taxonomy) {
     if (!taxonomy || !taxonomy.textContent) { return };
+    if (taxonomy.textContent.includes("Marked for Deletion")) {
+        taxonomy.parentElement.classList.add('hideDeleted')
+    };
     let newTaxonomy = taxonomySwaps.get(taxonomy.textContent) ?? taxonomy.textContent
-    replaceChildrenSpan(taxonomy, { title: taxonomy.textContent, textContent: newTaxonomy });
+    replaceChildrenWithSpan(taxonomy, { title: taxonomy.textContent, textContent: newTaxonomy });
 };
 function modifyDate(originalDate) {
     if (!originalDate || !originalDate.textContent) { return };
@@ -1504,25 +1855,30 @@ async function modifyTablesAsLoaded() {
     gbl.refVars.primaryTableLoc ??= tableLocQuery('primaryTableLoc')
     if (!gbl.refVars.primaryTableLoc) { return };
     gbl.refVars.primaryTableLoc.classList.add('dpcTableLoc')
-    gbl.refVars.primaryTableLoc.addEventListener('mouseleave', () => { visualIndicatorIfPdfSelected() });
-    let primaryTbodLoadedEles = tbodLoadedEles(gbl.refVars.primaryTableLoc)
-    if (primaryTbodLoadedEles) { Array.fromAsync(primaryTbodLoadedEles, async tbod => await modifyDocumentTables(tbod) ) };
+    gbl.refVars.primaryTableLoc?.addEventListener('mouseleave', () => { visualIndicatorIfPdfSelected() });
     const watchForTablesBeingLoaded = new MutationObserver(() => {
         tbodLoadedEles(gbl.refVars.primaryTableLoc)?.forEach(tbod => { modifyDocumentTables(tbod) })
     });
     watchForTablesBeingLoaded.observe(gbl.refVars.primaryTableLoc, { childList: true, subtree: true });
+    let primaryTbodLoadedEles = tbodLoadedEles(gbl.refVars.primaryTableLoc)
+    if (primaryTbodLoadedEles) { Array.fromAsync(primaryTbodLoadedEles, async tbod => await modifyDocumentTables(tbod) ) };
 
     if (["CaseFile", "Subs"].includes(page.alias)) { return};
-    const watchForPrimaryTableLocExistence = new MutationObserver(async () => { // if !primaryTableLoc.isConnected, disconnect other observer, reset primaryTableLoc, restart observer //
+    const watchForPrimaryTableLocExistence = new MutationObserver(() => { // if !primaryTableLoc.isConnected, disconnect other observer, reset primaryTableLoc, restart observer //
         if (gbl.refVars.primaryTableLoc.isConnected && gbl.refVars.primaryTableLoc.parentElement) { return };
         watchForTablesBeingLoaded.disconnect()
         gbl.refVars.primaryTableLoc = tableLocQuery('primaryTableLoc')
+        watchForTablesBeingLoaded.observe(gbl.refVars.primaryTableLoc, { childList: true, subtree: true });
         let primaryTbodLoadedEles = tbodLoadedEles(gbl.refVars.primaryTableLoc)
         if (primaryTbodLoadedEles) { Array.fromAsync(primaryTbodLoadedEles, async tbod => await modifyDocumentTables(tbod) ) };
-        watchForTablesBeingLoaded.observe(gbl.refVars.primaryTableLoc, { childList: true, subtree: true });
     });
     watchForPrimaryTableLocExistence.observe(mainBody, { childList: true, subtree: true });
 };
+// WORK IN PROGRESS - DON'T REPEAT YOURSELF //
+// function foundPrimaryTable(tableLoc, tableClass) {
+//     tableLoc.classList.add(tableClass)
+//     tableLoc?.addEventListener('mouseleave', () => { visualIndicatorIfPdfSelected() });
+// };
 function modifyTablesAsLoadedSecondary() {
     if (!page.hasOwnProperty('secondaryTableLoc')) { return };
     gbl.refVars.secondaryTableLoc ??= tableLocQuery('secondaryTableLoc')
@@ -1540,22 +1896,33 @@ modifyTablesAsLoaded().then(() => { modifyTablesAsLoadedSecondary() })
 
 // 〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓〓
 // ///////////////////////////////////////////////////////////////////////////// FUNCTION_LIBRARY SECTION START \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
+function convertToJoinedStr(tbj, joiner) {
+    let tbjType = getTypeof(tbj)
+    switch(tbjType) {
+        case "String": return tbj;
+        case "Object": return Object.values(tbj).join(joiner);
+        case "Array": return tbj.join(joiner);
+    };
+};
 function getTypeof(testSubject) {
     switch(true) {
+        case "": return "String";
         case !testSubject: return "Null";
         case Number(testSubject): return "Number"
     };
     return String(testSubject.constructor).match(/(?<=function )[A-Za-z]+(?=\(\))/)?.[0];
 };
+function locateByHref(href, rootEle=document) { return rootEle.querySelector('[href^="' + href + '"]') };
 function openLinkFormatter(pageName, openLinkCaseNum) { // change "casenum" to something more generic?
     return new Map([
-        ["CaseFile", "/CWRF/Case%20File.aspx?SystemRecordID=CASENUM&SOR=" + edition.SOR + "#DPC"],
-        ["DocumentDiscovery", "/CWRF/Document%20Discovery.aspx?" + edition.docDiscSearch + "=CASENUM"],
-        ["Home", "https://" + editionCode + countyCode + ".caseworkscloud.com/CWRF/Home.aspx"],
+        ["CaseFile", "/CWRF/Case%20File.aspx?SystemRecordID=CASENUM&SOR=" + gbl.refVars.edition.SOR],
+        ["DocumentDiscovery", "/CWRF/Document%20Discovery.aspx?" + gbl.refVars.edition.docDiscSearch + "=CASENUM"],
+        ["HomePage", "https://" + editionCode + countyCode + ".caseworkscloud.com/CWRF/Home.aspx"],
         // ["Subs", "/Lists/Subscription/Subscriptions.aspx#InplviewHasha58096de-cccd-44dd-9312-4b41ef7cdffc=CASENUM" + openLinkCaseNum],
     ]).get(pageName)?.replace("CASENUM", openLinkCaseNum)
 };
-function testCaseNumValidity(caseNumber) { caseNumber = caseNumber?.replace(/\s/g, ''); return (edition.caseNumFormat)?.test(caseNumber) ? caseNumber : undefined }; // MAXIS/MEC2: 1-7 digits. METS: 8 digits. PRISM: 10 + 2 digits.
+function removeBlankKeys(obj) { Object.keys(obj).forEach(key => { if (!obj[key]?.length && !obj[key]) { delete obj[key] } }); return obj; };
+function testCaseNumValidity(caseNumber) { caseNumber = caseNumber?.replace(/\s/g, ''); return (gbl.refVars.edition.caseNumFormat)?.test(caseNumber) ? caseNumber : undefined }; // MAXIS/MEC2: 1-7 digits. METS: 8 digits. PRISM: 10 + 2 digits.
 function triggerEventOnValueAssigned(ele) { // triggers on: input (user, program), select (program) // works in MEC2, does not work in CW. The CW change is probably set to not bubble/stopProp //
     ele = sanitize.query(ele)
     if (!ele) { return };
@@ -1571,8 +1938,33 @@ function triggerEventOnValueAssigned(ele) { // triggers on: input (user, program
     });
     return ele;
 };
-
-// element locators //
+function setInput(inputElement, newValue) {
+    if (newValue) {
+        const nativeInputValueSetter = Object.getOwnPropertyDescriptor( window.HTMLInputElement.prototype, "value" ).set;
+        nativeInputValueSetter.call(inputElement, newValue);
+    };
+    inputElement.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function stopEvent(event, ...list) {
+    list = [list].flat()
+    if (["all", "browser"].some( item => list.includes(item) )) { event.preventDefault(); };// user-agent actions // AKA browser //
+    if (["all", "self"].some( item => list.includes(item) )) { event.stopImmediatePropagation(); };// other events on same element, if added after this event //
+    if (["all", "bubble", "bubbling"].some( item => list.includes(item) )) { event.stopPropagation(); };// bubbling //
+};
+///////////////// element locators /////////////////
+function findDeepestElementWithText(text, root = document.body) {
+    const iterator = document.createNodeIterator( root, NodeFilter.SHOW_TEXT, {
+        acceptNode: function(node) { return node.textContent.includes(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT; }
+    });
+    let deepestElement = null, maxDepth = -1, currentNode;
+    while (currentNode = iterator.nextNode()) {
+        let depth = 0, parent = currentNode.parentElement;
+        while (parent && parent !== root) { depth++; parent = parent.parentElement; };
+        if (depth > maxDepth) { maxDepth = depth; deepestElement = currentNode.parentElement; };
+    };
+    return deepestElement;
+};
+///////////////// element locators (script specific) /////////////////
 function tbodLoadedEles() {
     return page.singleTable
         ? [ gbl.refVars.primaryTableLoc.querySelector('tbody') ] // single table: first table body found in primaryTableLoc, no #id //
@@ -1580,8 +1972,8 @@ function tbodLoadedEles() {
             ? Array.from(gbl.refVars.primaryTableLoc?.querySelectorAll('tbody:has(>tr.ms-itmhover)')) // DocDisc //
             : Array.from(gbl.refVars.primaryTableLoc?.querySelectorAll('tbody[id^=tbod]'))?.filter(ele => ele.getAttribute('isloaded') === "true") // multiple tables: all tbody elements with #id that starts with tbod //
 };
-function tbodLoadedElesSecondary() {
-    return Array.from(gbl.refVars.secondaryTableLoc, loc => loc.querySelectorAll('tbody[id^=tbod]'))?.flatMap( nodeList => [...nodeList] )?.filter(ele => ele.getAttribute('isloaded') === "true");
+function tbodLoadedElesSecondary() { // flattens an array of nodeLists (multiple querySelectorAll) // filters to attribute isloaded:true //
+    return Array.from( gbl.refVars.secondaryTableLoc, loc => loc.querySelectorAll('tbody[id^=tbod]') )?.flatMap( nodeList => [...nodeList] )?.filter(ele => ele.getAttribute('isloaded') === "true");
 };
 async function tableLocator(tableQueryStr, tableAncestor = document) {
     let foundQuery = [tableQueryStr].flat().reduce((found, query) => found ?? tableAncestor.querySelector(query) ?? found, null); // for single tables that have multiple locations, which need to be prioritized //
@@ -1593,14 +1985,19 @@ function tableLocQuery(loc) {
         case "secondaryTableLoc": return mainBody.querySelectorAll(page[loc])
     };
 }
-// element creators / manipulators //
+///////////////// element creators / manipulators /////////////////
 function addCSSStyleSheet(rules) {
+    rules = convertToJoinedStr(rules, " ")
     const newStyleSheet = new CSSStyleSheet();
     rules && newStyleSheet.replaceSync(rules)
     document.adoptedStyleSheets.push(newStyleSheet)
     return newStyleSheet;
 };
-function addStyling(ele, styleObj) {
+function addSideNavLink(href, textContent, placeAfterHref) {
+    locateByHref(placeAfterHref, gbl.sideNav.menu)?.closest('li')
+        ?.insertAdjacentElement('afterend', ...arrangeElements( [createNewEle('li', { classList: "static wonks" }), [createNewEle('a', { href, classList: "ms-core-listMenu-item" }), [createNewEle('span', { textContent }) ], ], ]) );
+};
+function addStyling(ele, styleObj) { // to circumvent optional chaining restrictions //
     if (!ele) { return };
     Object.entries(styleObj).forEach(([property, value] = []) => { ele.style[property] = value });
 };
@@ -1615,6 +2012,13 @@ function arrangeElements(elementArray) {
 		});
 	};
 };
+function createExpandoContainer({ textContent, open, classList, detailsClassList, detailsStyle, id, summaryClassList, summaryStyle, childList=[] } = {}) {
+    let outerExpando = createNewEle( 'details', removeBlankKeys({ classList: detailsClassList, style: detailsStyle, id: id?id+"Details":"", open }) ),
+        summary = createNewEle('summary', removeBlankKeys({ classList: summaryClassList, style: summaryStyle, id: (id?id+"Summary":""), }) )
+    summary.append( createNewEle('span', { textContent }) )
+    outerExpando.append( summary, ...childList );
+    return outerExpando;
+};
 function createNewEle(nodeName, attribObj={}, dataObj={}) {
     let newEle = Object.assign(document.createElement(nodeName), attribObj);
     Object.entries(dataObj)?.forEach(([dataName, dataValue] = []) => { newEle.dataset[dataName] = dataValue });
@@ -1622,64 +2026,67 @@ function createNewEle(nodeName, attribObj={}, dataObj={}) {
 };
 function createSlider({ textContent, title, id, checked, fontSize, classes: extraClasses, styles: extraStyles } = {}) {
     let sliderContainer = createNewEle('div', { classList: ["toggle-slider", extraClasses].flat().join(' '), style: extraStyles }), sliderCheckbox = createNewEle('input', { type: "checkbox", id, checked })
-    sliderContainer.append(
-        ...arrangeElements(
-            [createNewEle('label', { title, textContent }),
-             createNewEle('label', { classList: "switch", style: (fontSize && "font-size: " + fontSize + ";") }),
-             [sliderCheckbox,
-              createNewEle('span', { classList: "slider round" })
-             ]
-            ]
-        )
-    );
+    sliderContainer.append(...arrangeElements([
+        createNewEle('label', { title, textContent, for: id }),
+        createNewEle('label', { classList: "switch", style: (fontSize && "font-size: " + fontSize + ";") }),
+        [sliderCheckbox,
+         createNewEle('span', { classList: "slider round" })
+        ]
+    ]) );
     return { container: sliderContainer, checkbox: sliderCheckbox };
 };
-function doWrap({ ele, type='div', classList='' } = {}) {
-    ele = ele.nodeName === "#text" ? ele : sanitize.query(ele)
-    const wrappingElement = createNewEle(type, { classList });
-    ele.replaceWith(wrappingElement);
-    wrappingElement.append(ele);
+function doWrap({ target, nodeName='div', attributes={} }={}) {
+    target = target.nodeName === "#text" ? target : sanitize.query(target)
+    const wrappingElement = createNewEle(nodeName, attributes);
+    target.replaceWith(wrappingElement);
+    wrappingElement.append(target);
     return wrappingElement;
 };
-function radioKilledTheOtherinputsStar(origEle) {
-    if (!origEle || !origEle instanceof HTMLElement) { return };
-    let origEleName = origEle?.nodeName,
-        radName = origEle.id + "Rad"
-    let startingYes = ( origEle.value === "Yes" || origEle.checked === true) ? { checked: true } : {},
-        startingNo = ( origEle.value === "No" ) ? { checked: true } : {}
-    let repRadCont = createNewEle('div', { style: "display: flex; gap: 5px;", classList: "wonks" }),
-        repRadNo = createNewEle( 'input', Object.assign({ type: "radio", id: radName + "IdNo", name: radName + "Name", value: "No", style: "margin-right: 5px;", }, startingNo) ),
-        repLabelNo = createNewEle('label', { htmlFor: repRadNo.id, textContent: "No" }),
-        repRadYes = createNewEle( 'input', Object.assign({ type: "radio", id: radName + "IdYes", name: radName + "Name", value: "Yes" }, startingYes) ),
-        repLabelYes = createNewEle('label', { htmlFor: repRadYes.id, textContent: "Yes" })
+function radioKilledTheOtherinputsStar(radEle, radName) {
+    if (!radEle || !radEle instanceof HTMLElement) { return };
+    let radEleNodeName = radEle?.nodeName, radEleRow = radEle?.closest('tr')
+    let startingYes = ( radEle.value === "Yes" || radEle.checked === true) ? { checked: true } : {},
+        startingNo = ( radEle.value === "No" ) ? { checked: true } : {}
+    let repRadCont = createNewEle('td', { style: "display: inline-block;", classList: "wonks ms-formbody" }), // switched to td, inline-block, changed gap to margin-rights on labels, added ms-formbody //
+        repRadNoCont = createNewEle('div', { style: "display: inline-block;", classList: "radAnswer" }),
+        repRadNo = createNewEle( 'input', Object.assign({ type: "radio", id: radName + "No", name: radName + "Name", value: "No", style: "margin: 0 10px 0 0;", classList: "wonks-radio", }, startingNo) ),
+        repLabelNo = createNewEle('label', { htmlFor: repRadNo.id, textContent: "No", style: "margin-right: 5px;" }),
+        repRadYesCont = createNewEle('div', { style: "display: inline-block;", classList: "radAnswer" }),
+        repRadYes = createNewEle( 'input', Object.assign({ type: "radio", id: radName + "Yes", name: radName + "Name", value: "Yes", style: "margin: 0 10px 0 0;", classList: "wonks-radio", }, startingYes) ),
+        repLabelYes = createNewEle('label', { htmlFor: repRadYes.id, textContent: "Yes", style: "margin-right: 5px;" })
 
-    repRadCont.append( repLabelNo, repRadNo, repLabelYes, repRadYes )
-    origEle?.closest('tr')?.append( repRadCont )
-    origEle.closest('td').style.display = "none"
-    !function setStartingValue() {}();
-    repRadCont.addEventListener('click', clickEvent => {
-        if (clickEvent.target.nodeName === "LABEL" || !clickEvent.target.value) { return };
-        switch(clickEvent.target.value) {
-            case "No": switchOrigToNo(); break;
-            case "Yes": switchOrigToYes(); break;
+    repRadCont.append( ...arrangeElements([
+        repRadNoCont,
+        [repLabelNo, repRadNo],
+        repRadYesCont,
+        [repLabelYes, repRadYes],
+    ]) );
+    radEle.closest('td').style.display = "none"
+    radEleRow?.append( repRadCont )
+    radEleRow.classList.add('radRow')
+    repRadCont?.addEventListener('click', clickEvent => {
+        let radAnswer = clickEvent.target?.closest('.radAnswer')?.querySelector('input')
+        if (!radAnswer.value) { return };
+        if (clickEvent.target.nodeName !== "INPUT") { radAnswer.click(); radAnswer.focus() }; // clicks the input if the e.g, label is clcked //
+        switch(radAnswer.value) {
+            case "No": switchOrigToNo(radEleNodeName); break;
+            case "Yes": switchOrigToYes(radEleNodeName); break;
         };
     });
-    function switchOrigToNo() {
-        switch(origEleName) {
-            case "INPUT": origEle.checked = false; break;
-            case "SELECT": origEle.value = "No"; break;
+    function switchOrigToNo(radEleNodeNameNo) {
+        switch(radEleNodeNameNo) {
+            case "INPUT": radEle.checked = false; break;
+            case "SELECT": radEle.value = "No"; break;
         };
     };
-    function switchOrigToYes() {
-        switch(origEleName) {
-            case "INPUT": origEle.checked = true; break;
-            case "SELECT": origEle.value = "Yes"; break;
+    function switchOrigToYes(radEleNodeNameYes) {
+        switch(radEleNodeNameYes) {
+            case "INPUT": radEle.checked = true; break;
+            case "SELECT": radEle.value = "Yes"; break;
         };
     };
 };
-function replaceChildrenSpan(td, spanProperties) {
-    td.replaceChildren( createNewEle('span', spanProperties) )
-};
+function replaceChildrenWithSpan(td, spanProperties) { td.replaceChildren( createNewEle('span', spanProperties) ) };
 function toggleSliderVisibility(isChecked, styleName, styleSheet) {
     switch(isChecked) {
         case true: styleSheet.replaceSync("." + styleName + " { display: none; }"); break;
@@ -1692,16 +2099,7 @@ function toggleVisible(element, trueFalse) {
 };
 function showElement(element, trueFalse) { (Array.isArray(element) || element instanceof NodeList ? [...element] : [element]).forEach( ele => { ele = sanitize.query(ele); trueFalse ? ele.classList.remove('hidden') : ele.classList.add('hidden') } ) }; // true to remove hidden, false to add hidden;
 
-// Output: text / visual indicators //
-function visualIndicatorIfPdfSelected() {
-    let selectedLength = document.querySelectorAll('tr.s4-itm-selected:has(td.ms-vb-icon > img[alt="pdf File"])').length
-    switch(selectedLength) {
-        case 0: ribbon.classList.remove('pdfSelected'); break;
-        default: ribbon.classList.add('pdfSelected'); break;
-    };
-};
-function verbose() { console.info( ...arguments, "__(Verbose line: " + (Number((new Error).stack.split('\n')[2].split(':').toReversed()[1])-1) + ")" ) }; // Edge version //
-function verbWarn() { console.warn( ...arguments, "__(VerbWarn line: " + (Number((new Error).stack.split('\n')[2].split(':').toReversed()[1])-1) + ")" ) }; // Edge version //
+///////////////// Output: text / visual indicators /////////////////
 function copy(text) { if (typeof text !== 'string') { return }; navigator.clipboard.writeText(text) };
 function snackBar(sbText, title="Copied!", doCopy=true) {
     if (!sbText) { return };
@@ -1718,9 +2116,18 @@ function snackBar(sbText, title="Copied!", doCopy=true) {
     mainBody.appendChild(snackBarDivs.container)
     doCopy && copy(snackBarDivs.textarea.textContent)
 };
+function verbose() { console.info( ...arguments, "|  (Verbose line: " + (Number((new Error).stack.split('\n')[2].split(':').at(-2))-1) + ")" ) }; // Edge version //
+function verbWarn() { console.warn( ...arguments, "|  (VerbWarn line: " + (Number((new Error).stack.split('\n')[2].split(':').at(-2))-1) + ")" ) }; // Edge version //
+function visualIndicatorIfPdfSelected() {
+    let selectedLength = document.querySelectorAll('tr.s4-itm-selected:has(td.ms-vb-icon > img[alt="pdf File"])').length
+    switch(selectedLength) {
+        case 0: ribbon.classList.remove('pdfSelected'); break;
+        default: ribbon.classList.add('pdfSelected'); break;
+    };
+};
 
-// Mutation Observers //
-async function monitorForTableDestruction(existingTable, existingTableQuery, tableAncestor = document, ifTableDestroyedFn) {
+///////////////// MUTATION OBSERVERS /////////////////
+function monitorForTableDestruction(existingTable, existingTableQuery, tableAncestor = document, ifTableDestroyedFn) {
     const waitForOldTableToBeDestroyed = new MutationObserver(async () => {
         if (existingTable?.isConnected && existingTable?.parentElement) { return };
         existingTable = tableLocator(existingTableQuery, tableAncestor).then(replacementTable => {
@@ -1733,7 +2140,7 @@ async function monitorForTableDestruction(existingTable, existingTableQuery, tab
 };
 async function waitForTableCells(awaitedTable) {
     return new Promise((resolve, reject) => {
-        if (!awaitedTable) { reject("table does not exist") };
+        if (!awaitedTable) { reject("CaseWonks Custom Error: Table does not exist or no longer exists (waitForTableCells)") };
         if ( awaitedTable?.querySelector('tbody tr > td:nth-child(2)') ) { resolve( awaitedTable ) }
         else {
             const observer = new MutationObserver(() => {
@@ -1764,30 +2171,33 @@ async function waitForEleWithAncestor(awaitedEleStr, anchorEle=document.body) {
     });
 };
 
-// row count / highlighting //
-async function countDocs() { // For those pages where no total doc count exists, adds the count to the link located directly above the table //
+async function countTotalDocsOnPage() { // For those pages where no total doc count exists, adds the count to the link located directly above the table //
     let docTableArea = tableLocQuery('primaryTableLoc'), docTable = await waitForEleWithAncestor('table[summary="Document Processing Center"].ms-listviewtable > tbody', docTableArea),
-        currentPageLink = mainBody.querySelector('a.ms-pivotControl-surfacedOpt-selected')
-    if (!currentPageLink) { return };
-    currentPageLink.textContent = currentPageLink?.textContent + " (" + (docTable.querySelectorAll('tr').length ?? '') + ")"
+        currentPageLink = mainBody.querySelector('a.ms-pivotControl-surfacedOpt-selected'), totalDocCount = docTable?.querySelectorAll('tr')?.length
+    if (!docTable || !currentPageLink || !totalDocCount) { return };
+    if (currentPageLink.children?.length) { currentPageLink.children[0].textContent = " (" + totalDocCount + ")" }
+    else { currentPageLink.append(createNewEle('span', { textContent: " (" + totalDocCount + ")", classList: "totalDocCount", })) }
+    // currentPageLink.textContent = currentPageLink?.textContent + " (" + (docTable.querySelectorAll('tr').length ?? '') + ")"
 };
-function highlightAdd(highlightClass, currentTbody) {
-    const trMatched = currentTbody?.getElementsByClassName(highlightClass)
+// row count / highlighting //
+function highlightAdd({ highlightClass, tdTableRow }={}) {
+    const trMatched = tdTableRow.closest('table').getElementsByClassName(highlightClass)
     highlightClickCount(trMatched.length)
-    Array.from(trMatched, tr => { tr.classList.add('selectedDocs')} );
+    Array.from(trMatched, tr => { tr.classList.add('associatedDocs')} );
 };
 function highlightRemove() {
-    Array.from(mainBody.querySelectorAll('tr.selectedDocs'), tr => { tr.classList.remove('selectedDocs') });
+    Array.from(mainBody.querySelectorAll('tr.associatedDocs'), tr => { tr.classList.remove('associatedDocs') });
 };
-function highlightEvent({ currentTbody, highlightClass, tdTableRow, tdCheckbox } = {}) {
-    tdTableRow.addEventListener('click', highlightOnClickEvent);
-    tdCheckbox?.addEventListener('click', highlightOnClickEvent);
+function highlightEvent({ highlightClass, tdTableRow } = {}) { // added { capture: true } to each event, to attempt to prevent the reverse click effect //
+    tdTableRow?.addEventListener('click', highlightOnClickEvent, { capture: true });
+    tdTableRow.querySelector('.ms-vb-imgFirstCell, .ms-vb-firstCell')?.addEventListener('click', highlightOnClickEvent, { capture: true });
     function highlightOnClickEvent(clickEvent) {
-        if (highlightClass === gbl.refVars.highlight.selectedClass && !tdTableRow.className?.includes('s4-itm-selected') && tdTableRow.className?.includes('selectedDocs')) { return }; // highlighted: yes && selected: no //
+        verbose("selected:", !!tdTableRow.className?.includes('s4-itm-selected'), "associated:", !!tdTableRow.className?.includes('associatedDocs'))
+        if (highlightClass === gbl.refVars.highlight.selectedClass && !tdTableRow.className?.includes('s4-itm-selected') && tdTableRow.className?.includes('associatedDocs')) { return }; // matches current criteria (case#) & already highlighted & not selected. //
         gbl.refVars.highlight.selectedClass = highlightClass // sets the global variable //
         highlightRemove()
         if (highlightClass === "noHighlight" || tdTableRow.className?.includes('s4-itm-selected')) { return highlightClickCount('') };
-        highlightAdd(highlightClass, currentTbody)
+        highlightAdd({ highlightClass, tdTableRow })
     };
 };
 async function highlightClickCount(rowCount) {
